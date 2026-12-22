@@ -61,11 +61,16 @@ export function createAbort() {
 /** Combine signals: the child aborts when any parent aborts. */
 export function linkedAbort(...parents) {
   const ctl = createAbort()
+  const links = []
   for (const p of parents) {
     if (!p) continue
     if (p.aborted) { ctl.abort(p.reason); break }
-    p.addEventListener('abort', () => ctl.abort(p.reason))
+    const fn = () => ctl.abort(p.reason)
+    p.addEventListener('abort', fn)
+    links.push([p, fn])
   }
+  // A turn's signal outlives its many requests: unlink once a request is over.
+  ctl.release = () => { for (const l of links.splice(0)) l[0].removeEventListener('abort', l[1]) }
   return ctl
 }
 
@@ -163,26 +168,48 @@ export function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.
 // ---------------------------------------------------------------- utf-8
 
 export function utf8Encode(str) {
-  const out = []
+  // sized first: a plain array of numbers costs several times the file in memory
+  const out = new Uint8Array(utf8EncodedLength(str))
+  let o = 0
   for (let i = 0; i < str.length; i++) {
     let c = str.charCodeAt(i)
     if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
       const d = str.charCodeAt(i + 1)
       if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++ }
     }
-    if (c < 0x80) out.push(c)
-    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63))
-    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
-    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
+    if (c < 0x80) out[o++] = c
+    else if (c < 0x800) { out[o++] = 0xc0 | (c >> 6); out[o++] = 0x80 | (c & 63) }
+    else if (c < 0x10000) { out[o++] = 0xe0 | (c >> 12); out[o++] = 0x80 | ((c >> 6) & 63); out[o++] = 0x80 | (c & 63) }
+    else { out[o++] = 0xf0 | (c >> 18); out[o++] = 0x80 | ((c >> 12) & 63); out[o++] = 0x80 | ((c >> 6) & 63); out[o++] = 0x80 | (c & 63) }
   }
-  return new Uint8Array(out)
+  return out
 }
+
+/** Exact byte count of utf8Encode (an unpaired surrogate takes three bytes). */
+function utf8EncodedLength(str) {
+  let n = 0
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i)
+    if (c < 0x80) n += 1
+    else if (c < 0x800) n += 2
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length && str.charCodeAt(i + 1) >= 0xdc00 && str.charCodeAt(i + 1) <= 0xdfff) { n += 4; i++ }
+    else n += 3
+  }
+  return n
+}
+
+let nativeUtf8 = null
+/** A platform's own strict decoder: fn(bytes) → string, or null/throw when it cannot tell. */
+export function setNativeUtf8(fn) { nativeUtf8 = fn }
 
 /**
  * Strict UTF-8 decode. Returns null for invalid input (the read tool reports
  * `invalid UTF-8 text`), or the decoded string.
  */
 export function utf8DecodeStrict(bytes) {
+  if (nativeUtf8 && bytes.length > 4096) {
+    try { const text = nativeUtf8(bytes); if (typeof text === 'string') return text } catch (e) { /* invalid input: decided below */ }
+  }
   let s = ''
   const chunk = []
   for (let i = 0; i < bytes.length;) {

@@ -1,14 +1,27 @@
 /* global Windows */
-// Windows Runtime platform for the APPX build (Windows Phone 8.1 HTML/JS app
-// model, which Windows 10 Mobile also runs). Storage uses the app's local
-// folder and folders the user picks; pickers use WP8.1's "AndContinue" flow.
+// Windows Runtime platform for the APPX build. One bundle serves both package
+// kinds: the Windows 10 one (Edge engine, UWP rules) and the Windows Phone 8.1
+// one, which Windows 10 Mobile also runs (IE11 engine, 8.1 rules, pickers with
+// the "AndContinue" flow). Storage uses the app's local folder and folders the
+// user picks.
 import { Vfs } from '../core/vfs.js'
-import { makeError } from '../core/util.js'
+import { makeError, setNativeUtf8 } from '../core/util.js'
 import { createXhrHttp } from './http-xhr.js'
+import { createWinrtHttp } from './http-winrt.js'
 import { createWorkerRunner } from '../core/tools/code-tool.js'
 import { createImageTools, sniffMime } from './dom-common.js'
 
 const RESOURCE = 'DSH Mobile'
+
+/** Packaged for Windows 10 (as opposed to a Windows Phone 8.1 package running on it). */
+export function isUwp() { return /MSAppHost\/3/.test(navigator.userAgent) }
+
+/** Strict native decoder; several times faster than the script one on a phone. */
+function decodeUtf8Native(bytes) {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return null // keep the BOM as the script decoder does
+  const C = Windows.Security.Cryptography
+  return C.CryptographicBuffer.convertBinaryToString(C.BinaryStringEncoding.utf8, C.CryptographicBuffer.createFromByteArray(bytes))
+}
 
 function wrap(op) {
   return new Promise((resolve, reject) => { op.then(resolve, reject) })
@@ -195,8 +208,105 @@ function winrtHint(info) {
   return 'wp81'
 }
 
+/**
+ * Background execution. Windows suspends an app a few seconds after the user
+ * leaves it, and may then close it to free memory. An extended-execution session
+ * prevents that while there is a reason to keep going. The kind matters on a
+ * phone: when the screen goes off, Windows 10 Mobile ends the ordinary and even
+ * the unconstrained kind and suspends the app, but not the kind for background
+ * audio, which it also grants to an app that plays nothing. The Windows Phone 8.1
+ * package has the ordinary kind at most. The system refuses a session to an app
+ * that is not in front, so it is asked for again whenever the app is back.
+ */
+function createKeepAlive() {
+  const reasons = {}
+  const state = { kind: null, granted: 0, revoked: 0, lastRevoked: null, lastError: null, denied: false }
+  let session = null
+  let pending = null
+  let requestedAt = 0
+  const wanted = () => Object.keys(reasons).length > 0
+  const close = (s) => { try { s.close() } catch (e) { /* closed */ } }
+
+  function create(kind) {
+    const EE = Windows.ApplicationModel.ExtendedExecution
+    let s
+    if (kind === 'backgroundAudio') {
+      const F = EE.Foreground
+      s = new F.ExtendedExecutionForegroundSession()
+      s.reason = F.ExtendedExecutionForegroundReason.backgroundAudio
+    } else {
+      s = new EE.ExtendedExecutionSession()
+      s.reason = EE.ExtendedExecutionReason.unspecified
+    }
+    s.description = 'DSH agent task'
+    return s
+  }
+
+  async function acquire() {
+    for (const kind of ['backgroundAudio', 'unspecified']) {
+      let s = null, lost = false, ok = false
+      try {
+        s = create(kind)
+        s.addEventListener('revoked', (e) => {
+          lost = true
+          if (session !== s) return
+          session = null
+          state.kind = null
+          state.revoked++
+          state.lastRevoked = { at: new Date().toISOString(), reason: Number(e && e.reason) }
+          close(s)
+          // coming back to the front revokes the ordinary kind; ask for the next one at once
+          if (Date.now() - requestedAt > 3000) setTimeout(ensure, 300)
+        })
+        ok = Number(await wrap(s.requestExtensionAsync())) === 0
+      } catch (e) { state.lastError = kind + ': ' + (e && e.message ? e.message : e) }
+      if (ok && !lost && wanted()) { session = s; state.kind = kind; state.granted++; state.denied = false; return true }
+      if (s) close(s)
+      if (!wanted()) return false
+    }
+    state.denied = true
+    return false
+  }
+
+  function ensure() {
+    if (session) return Promise.resolve(true)
+    if (!wanted()) return Promise.resolve(false)
+    if (!pending) {
+      requestedAt = Date.now()
+      pending = acquire().then((ok) => { pending = null; return ok }, () => { pending = null; return false })
+    }
+    return pending
+  }
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ensure() })
+  for (const name of ['resuming', 'leavingbackground']) {
+    try { Windows.UI.WebUI.WebUIApplication.addEventListener(name, ensure) } catch (e) { /* not on this OS */ }
+  }
+  return {
+    set(on, reason) {
+      const key = reason || 'tasks'
+      if (on) reasons[key] = true
+      else delete reasons[key]
+      if (wanted()) return ensure()
+      if (session) { close(session); session = null; state.kind = null }
+      return Promise.resolve(false)
+    },
+    state: () => Object.assign({ reasons: Object.keys(reasons), held: !!session }, state),
+  }
+}
+
+/** The arguments an activation carries: from a tile, or from a toast (Windows 10 gives those a kind of their own). */
+export function launchArguments(args) {
+  const K = Windows.ApplicationModel.Activation.ActivationKind
+  if (args.kind === K.launch) return args.arguments || null
+  if (K.toastNotification !== undefined && args.kind === K.toastNotification) return args.argument || null
+  return null
+}
+
 export async function createWinrtPlatform() {
   const S = Windows.Storage
+  const uwp = isUwp()
+  setNativeUtf8(decodeUtf8Native)
   const local = S.ApplicationData.current.localFolder
   const sub = name => { let p = null; return () => p || (p = wrap(local.createFolderAsync(name, S.CreationCollisionOption.openIfExists))) }
   const vfs = new Vfs()
@@ -228,7 +338,8 @@ export async function createWinrtPlatform() {
     picker.viewMode = P.PickerViewMode.thumbnail
     picker.suggestedStartLocation = P.PickerLocationId.picturesLibrary
     for (const e of exts) picker.fileTypeFilter.append(e)
-    if (picker.pickMultipleFilesAndContinue) {
+    // The Windows 10 package has the AndContinue functions too, but only the async ones work there.
+    if (!uwp && picker.pickMultipleFilesAndContinue) {
       return new Promise((resolve, reject) => { pending.files = { resolve, reject }; picker.pickMultipleFilesAndContinue() })
     }
     return wrap(picker.pickMultipleFilesAsync()).then((files) => {
@@ -243,18 +354,84 @@ export async function createWinrtPlatform() {
     const picker = new P.FolderPicker()
     picker.fileTypeFilter.append('*')
     picker.suggestedStartLocation = P.PickerLocationId.documentsLibrary
-    if (picker.pickFolderAndContinue) return new Promise((resolve, reject) => { pending.folder = { resolve, reject }; picker.pickFolderAndContinue() })
+    if (!uwp && picker.pickFolderAndContinue) return new Promise((resolve, reject) => { pending.folder = { resolve, reject }; picker.pickFolderAndContinue() })
     return wrap(picker.pickSingleFolderAsync())
   }
 
   const fal = () => S.AccessCache.StorageApplicationPermissions.futureAccessList
+  // These are the real phone media libraries, visible to Groove/VLC and File Explorer.
+  // Only the DSH subfolders are writable without a separate sandbox escalation.
+  const downloadRoots = []
+  for (const entry of [['music', 'musicLibrary'], ['videos', 'videosLibrary'], ['pictures', 'picturesLibrary']]) {
+    try {
+      const folder = S.KnownFolders[entry[1]]
+      if (!folder) continue
+      const prefix = '/phone/' + entry[0]
+      vfs.mount(prefix, new StorageBackend(() => Promise.resolve(folder)))
+      downloadRoots.push(prefix + '/DSH')
+    } catch (e) { /* this OS does not expose that library */ }
+  }
+  if (S.DownloadsFolder && S.DownloadsFolder.createFolderAsync) {
+    let downloads = null
+    const root = () => {
+      if (!downloads) downloads = (async () => {
+        const token = 'dsh-downloads-folder'
+        if (fal().containsItem(token)) {
+          try { return await wrap(fal().getFolderAsync(token)) } catch (e) { /* moved/deleted */ }
+        }
+        const folder = await wrap(S.DownloadsFolder.createFolderAsync('DSH', S.CreationCollisionOption.generateUniqueName))
+        fal().addOrReplace(token, folder)
+        return folder
+      })().catch(e => { downloads = null; throw e })
+      return downloads
+    }
+    vfs.mount('/phone/downloads', new StorageBackend(root))
+    downloadRoots.push('/phone/downloads')
+  }
+
+  // BackgroundTransfer writes to disk rather than holding an entire movie in JS memory.
+  // Verify the completed private temporary file before moving into the public folder.
+  async function downloadFile(path, opts, overwrite, verify) {
+    const r = vfs.route(path)
+    if (!r || !r.rel || !r.mount.writable) throw makeError('EROFS', 'No writable destination: ' + path)
+    const parts = splitRel(r.rel)
+    const parent = await r.mount.backend._folder(parts.dir, true)
+    const tmp = await wrap(S.ApplicationData.current.temporaryFolder.createFileAsync('dsh-download.part', S.CreationCollisionOption.generateUniqueName))
+    let op = null, moved = false
+    const abort = () => { try { if (op) op.cancel() } catch (e) { /* finished */ } }
+    try {
+      if (opts.signal && opts.signal.aborted) throw makeError('ABORTED', 'aborted')
+      const downloader = new Windows.Networking.BackgroundTransfer.BackgroundDownloader()
+      for (const key of Object.keys(opts.headers || {})) downloader.setRequestHeader(key, String(opts.headers[key]))
+      const transfer = downloader.createDownload(new Windows.Foundation.Uri(opts.url), tmp)
+      op = transfer.startAsync()
+      if (opts.signal) opts.signal.addEventListener('abort', abort)
+      await wrap(op)
+      if (opts.signal && opts.signal.aborted) throw makeError('ABORTED', 'aborted')
+      const info = transfer.getResponseInformation()
+      const headers = {}
+      for (const key of ['Content-Type', 'Content-Length', 'Content-Encoding']) {
+        try { const value = info.headers.lookup(key); if (value) headers[key.toLowerCase()] = value } catch (e) { /* absent */ }
+      }
+      const props = await wrap(tmp.getBasicPropertiesAsync())
+      verify(info.statusCode, headers, props.size)
+      if (opts.signal && opts.signal.aborted) throw makeError('ABORTED', 'aborted')
+      await wrap(tmp.moveAsync(parent, parts.name, overwrite ? S.NameCollisionOption.replaceExisting : S.NameCollisionOption.failIfExists))
+      moved = true
+      const file = await wrap(parent.getFileAsync(parts.name))
+      return { size: props.size, devicePath: file.path || parent.path + '\\' + parts.name }
+    } finally {
+      if (opts.signal) opts.signal.removeEventListener('abort', abort)
+      if (!moved) { try { await wrap(tmp.deleteAsync(S.StorageDeleteOption.permanentDelete)) } catch (e) { /* already gone */ } }
+    }
+  }
   const images = createImageTools()
   const vault = () => new Windows.Security.Credentials.PasswordVault()
   const device = winrtDeviceInfo()
-  let extended = null
-  const keepReasons = {}
+  const keepAlive = createKeepAlive()
   let displayRequest = null
   let screenHeld = false
+  let suspendedAt = 0
   function vibrate(ms) {
     try {
       // the JavaScript projection takes TimeSpan as milliseconds
@@ -265,11 +442,30 @@ export async function createWinrtPlatform() {
 
   return {
     kind: 'winrt',
+    uwp,
     hint: winrtHint(device),
     deviceInfo: () => device,
     persistent: true,
-    vfs,
-    http: createXhrHttp(),
+    vfs, downloadRoots, downloadFile,
+    async musicProperties(path) {
+      const r = vfs.route(path)
+      const file = r && await r.mount.backend._item(r.rel)
+      if (!file || isFolder(file)) throw makeError('ENOENT', 'File not found: ' + path)
+      const props = await wrap(file.properties.getMusicPropertiesAsync())
+      return { durationMs: props.duration, title: props.title, artist: props.artist, bitrate: props.bitrate }
+    },
+    async openFile(path) {
+      const r = vfs.route(path)
+      const file = r && await r.mount.backend._item(r.rel)
+      if (!file || isFolder(file)) throw makeError('ENOENT', 'File not found: ' + path)
+      const opened = await wrap(Windows.System.Launcher.launchFileAsync(file))
+      if (!opened) throw makeError('NO_HANDLER', 'No installed application can open this file.')
+      return opened
+    },
+    hideKeyboard() {
+      try { const pane = Windows.UI.ViewManagement.InputPane.getForCurrentView(); if (pane.tryHide) pane.tryHide() } catch (e) { /* WP8.1 */ }
+    },
+    http: createWinrtHttp(createXhrHttp()),
     credentials: {
       async get(id) { try { const c = vault().retrieve(RESOURCE, id); c.retrievePassword(); return c.password } catch (e) { return undefined } },
       async set(id, v) {
@@ -329,8 +525,16 @@ export async function createWinrtPlatform() {
           const dp = new DT.DataPackage()
           dp.setText(text)
           DT.Clipboard.setContent(dp)
+          try { DT.Clipboard.flush() } catch (e) { /* the text then lives as long as the app */ }
           return true
         } catch (e) { return false }
+      },
+      /** The clipboard's text, or null when it holds none. */
+      async paste() {
+        const DT = Windows.ApplicationModel.DataTransfer
+        const content = DT.Clipboard.getContent()
+        if (!content.contains(DT.StandardDataFormats.text)) return null
+        return wrap(content.getTextAsync())
       },
     },
     async saveFile(name, text) {
@@ -352,7 +556,7 @@ export async function createWinrtPlatform() {
         const xml = N.ToastNotificationManager.getTemplateContent(N.ToastTemplateType.toastText02)
         const texts = xml.getElementsByTagName('text')
         const title = agent.meta.title || 'DSH'
-        const body = (data && data.text) || (kind === 'needs-input' ? '等待你的操作' : kind === 'turn-failed' ? '本轮运行失败' : kind === 'schedule' ? '定时任务已开始' : '任务已完成')
+        const body = (data && data.text) || (kind === 'needs-input' ? '等待你的操作' : kind === 'turn-failed' ? '本轮运行失败' : kind === 'paused' ? '系统暂停了应用，回到应用后继续' : kind === 'schedule' ? '定时任务已开始' : '任务已完成')
         texts[0].appendChild(xml.createTextNode(title))
         texts[1].appendChild(xml.createTextNode(body))
         // tapping the toast opens this session (see onLaunch)
@@ -364,7 +568,8 @@ export async function createWinrtPlatform() {
     onLaunch(fn) {
       const A = Windows.ApplicationModel.Activation
       Windows.UI.WebUI.WebUIApplication.addEventListener('activated', (args) => {
-        if (args.kind === A.ActivationKind.launch && args.arguments) fn(args.arguments)
+        const text = launchArguments(args)
+        if (text) fn(text)
       })
     },
     /** Start-screen tile: the latest finished task, and a badge with what waits for the user. */
@@ -415,31 +620,33 @@ export async function createWinrtPlatform() {
      * finish after the user switches apps. Held per reason ('tasks', 'selftest', …)
      * and released when no reason is left. Resolves to whether it is granted.
      */
-    keepRunning(on, reason) {
-      const key = reason || 'tasks'
-      if (on) keepReasons[key] = true
-      else delete keepReasons[key]
+    keepRunning: (on, reason) => keepAlive.set(on, reason),
+    /** For the settings page and the life-cycle log: {held, kind, reasons, revoked, …}. */
+    keepState: () => keepAlive.state(),
+    /** App memory in MB: {used, limit}, or null when the OS does not tell. */
+    memory() {
       try {
-        const EE = Windows.ApplicationModel.ExtendedExecution
-        if (!EE || !EE.ExtendedExecutionSession) return Promise.resolve(false)
-        if (!Object.keys(keepReasons).length) {
-          if (extended) { try { extended.close() } catch (e) { /* closed */ } extended = null }
-          return Promise.resolve(false)
-        }
-        if (extended) return Promise.resolve(true)
-        const s = new EE.ExtendedExecutionSession()
-        s.reason = EE.ExtendedExecutionReason.unspecified
-        s.description = 'DSH agent task'
-        s.addEventListener('revoked', () => { if (extended === s) extended = null })
-        extended = s
-        return wrap(s.requestExtensionAsync()).then((r) => {
-          if (r === EE.ExtendedExecutionResult.allowed) return true
-          if (extended === s) extended = null
-          try { s.close() } catch (e) { /* closed */ }
-          return false
-        }, () => { if (extended === s) extended = null; return false })
-      } catch (e) { return Promise.resolve(false) }
+        const M = Windows.System.MemoryManager
+        return { used: Math.round(M.appMemoryUsage / 1048576), limit: Math.round(M.appMemoryUsageLimit / 1048576) }
+      } catch (e) { return null }
     },
+    /** fn() when a connection comes, goes or changes. */
+    onNetworkChange(fn) {
+      try { Windows.Networking.Connectivity.NetworkInformation.addEventListener('networkstatuschanged', () => fn()) } catch (e) { /* waits are only shorter with it */ }
+    },
+    /** fn() when the system wants the app to use less memory. */
+    onMemoryPressure(fn) {
+      try {
+        const M = Windows.System.MemoryManager
+        M.addEventListener('appmemoryusageincreased', () => {
+          const L = Windows.System.AppMemoryUsageLevel
+          if (M.appMemoryUsageLevel === L.high || M.appMemoryUsageLevel === L.overLimit) fn()
+        })
+        M.addEventListener('appmemoryusagelimitchanging', (e) => { if (M.appMemoryUsage > e.newLimit * 0.7) fn() })
+      } catch (e) { /* not on this OS */ }
+    },
+    /** Hand freed memory back right away; worth it only when nobody is watching. */
+    collectGarbage() { try { if (typeof CollectGarbage === 'function') CollectGarbage() } catch (e) { /* engine without it */ } },
     /** Keep the screen from turning off (DisplayRequest), e.g. during a self-test. */
     keepScreenOn(on) {
       try {
@@ -458,6 +665,12 @@ export async function createWinrtPlatform() {
       } catch (e) { /* no input pane */ }
     },
     onBack(fn) {
+      if (uwp) {
+        try {
+          Windows.UI.Core.SystemNavigationManager.getForCurrentView().addEventListener('backrequested', (e) => { if (fn()) e.handled = true })
+          return
+        } catch (e) { /* older API below */ }
+      }
       try {
         Windows.Phone.UI.Input.HardwareButtons.addEventListener('backpressed', (e) => { if (fn()) e.handled = true })
       } catch (e) { /* no hardware back button */ }
@@ -466,8 +679,17 @@ export async function createWinrtPlatform() {
     onSuspend(fn) {
       Windows.UI.WebUI.WebUIApplication.addEventListener('suspending', (e) => {
         const d = e.suspendingOperation.getDeferral()
-        Promise.resolve(fn()).then(() => d.complete(), () => d.complete())
+        suspendedAt = Date.now()
+        // the system waits about five seconds, then closes an app that has not finished
+        let done = false
+        const complete = () => { if (!done) { done = true; d.complete() } }
+        setTimeout(complete, 4000)
+        Promise.resolve().then(fn).then(complete, complete)
       })
+    },
+    /** fn(suspendedAt) when the app runs again after a suspension, without having been closed. */
+    onResume(fn) {
+      Windows.UI.WebUI.WebUIApplication.addEventListener('resuming', () => { fn(suspendedAt || Date.now()) })
     },
     setStatusBar(dark) {
       try {

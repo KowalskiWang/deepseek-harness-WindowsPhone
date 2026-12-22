@@ -19,12 +19,23 @@ export class Session extends Emitter {
     this.events = events || []
     this.seq = this.events.length ? this.events[this.events.length - 1].seq : 0
     this._pending = []
+    this._last = {} // type -> newest event
+    this._turns = 0
+    this._surface = [] // see surface()
+    this._surfaceAt = 0
+    for (const ev of this.events) this._note(ev)
+  }
+
+  _note(ev) {
+    this._last[ev.type] = ev
+    if (ev.type === 'turn/start') this._turns = ev.data.turn
   }
 
   append(type, data, extra) {
     const ev = { seq: ++this.seq, type, time: Date.now(), data: data === undefined ? {} : data }
     if (extra && extra.replace) ev.replace = extra.replace
     this.events.push(ev)
+    this._note(ev)
     this._pending.push(ev)
     this.emit('event', ev)
     return ev
@@ -38,8 +49,7 @@ export class Session extends Emitter {
   }
 
   last(type) {
-    for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].type === type) return this.events[i]
-    return undefined
+    return this._last[type]
   }
 
   bySeq(seq) {
@@ -54,11 +64,17 @@ export class Session extends Emitter {
     return undefined
   }
 
-  /** Surface: model-visible events in order, after compaction replacements. */
+  /**
+   * Surface: model-visible events in order, after compaction replacements.
+   * Kept up to date from the last call (the UI asks on every frame of a
+   * streamed reply); a changed surface is a new array, so callers may hold it.
+   */
   surface() {
-    const out = []
-    for (const ev of this.events) {
+    let out = null
+    for (let k = this._surfaceAt; k < this.events.length; k++) {
+      const ev = this.events[k]
       if (!VISIBLE[ev.type]) continue
+      if (!out) out = this._surface.slice()
       if (ev.replace) {
         let at = -1
         for (let i = out.length - 1; i >= 0; i--) {
@@ -69,7 +85,9 @@ export class Session extends Emitter {
         out.splice(at, 0, ev)
       } else out.push(ev)
     }
-    return out
+    this._surfaceAt = this.events.length
+    if (out) this._surface = out
+    return this._surface
   }
 
   /** Internal LLM messages (role system|user|assistant|tool) derived from the surface. */
@@ -77,11 +95,7 @@ export class Session extends Emitter {
     return this.surface().map(eventToMessage)
   }
 
-  turnCount() {
-    let n = 0
-    for (const ev of this.events) if (ev.type === 'turn/start') n = ev.data.turn
-    return n
-  }
+  turnCount() { return this._turns }
 }
 
 export function eventToMessage(ev) {
@@ -198,11 +212,18 @@ export class SessionStore extends Emitter {
     if (this._flushTimers[session.id]) return
     this._flushTimers[session.id] = setTimeout(() => {
       delete this._flushTimers[session.id]
-      this.flush(session)
+      this.flush(session).catch(() => {}) // kept pending; retried with the next event
     }, 250)
   }
 
-  async flush(session) {
+  /** Write pending events. Writes of one session run one after another, in event order. */
+  flush(session) {
+    const run = (session._writing || Promise.resolve()).then(() => this._flushNow(session))
+    session._writing = run.then(null, () => {})
+    return run
+  }
+
+  async _flushNow(session) {
     if (session.removed) return
     const pending = session.takePending()
     if (!pending.length) return
@@ -237,11 +258,40 @@ export class SessionStore extends Emitter {
     await this.vfs.remove(`${this.root}/${id}`).catch(() => {})
   }
 
-  unload(id) {
+  /**
+   * Drop a session from memory once its log is safely on disk. canDrop() is asked
+   * again after the write, when the session may be in use once more.
+   */
+  async unload(id, canDrop) {
     const s = this.loaded[id]
-    if (!s) return
-    this.flush(s).catch(() => {})
+    if (!s) return true
+    try { await this.flush(s) } catch (e) { return false }
+    if (this.loaded[id] !== s || s._pending.length || (canDrop && !canDrop())) return false
+    if (this._flushTimers[id]) { clearTimeout(this._flushTimers[id]); delete this._flushTimers[id] }
     delete this.loaded[id]
+    return true
+  }
+
+  /** Ids of the sessions whose messages contain the text; nothing stays loaded for it. */
+  async search(query, ids, alive) {
+    const q = String(query || '').toLowerCase()
+    const hits = []
+    const inBlocks = ev => (ev.type === 'user/message' || ev.type === 'assistant/message') && (ev.data.content || []).some(b => b.type === 'text' && b.text.toLowerCase().indexOf(q) >= 0)
+    const needle = JSON.stringify(q).slice(1, -1) // as it appears in the log
+    for (const id of ids) {
+      if (alive && !alive()) break
+      const open = this.loaded[id]
+      if (open) { if (open.events.some(inBlocks)) hits.push(id); continue }
+      let text
+      try { text = await this.vfs.readText(`${this.root}/${id}/events.jsonl`) } catch (e) { continue }
+      for (const line of text.split('\n')) {
+        if (line.toLowerCase().indexOf(needle) < 0) continue
+        let ev = null
+        try { ev = JSON.parse(line) } catch (e) { continue }
+        if (ev && ev.type && inBlocks(ev)) { hits.push(id); break }
+      }
+    }
+    return hits
   }
 
   /**
@@ -296,6 +346,7 @@ const CLOSER_TEXT = {
 /** Close a turn left open by a crash/suspend (or at a fork point) with synthetic results. */
 export function closeOpenTurn(session, cause) {
   let openTurn = null
+  let live = null // text on screen when the app was suspended (live/snapshot)
   let stepOpen = false
   const calls = {}
   const started = {}
@@ -308,9 +359,13 @@ export function closeOpenTurn(session, cause) {
       openTurn = null
     } else if (ev.type === 'step/start') {
       stepOpen = true
+      live = null
+    } else if (ev.type === 'live/snapshot') {
+      live = ev.data
     } else if (ev.type === 'step/end') {
       stepOpen = false
     } else if (ev.type === 'assistant/message') {
+      live = null
       for (const b of ev.data.content || []) {
         if (b.type === 'tool-call') calls[b.id] = b.name
       }
@@ -322,6 +377,8 @@ export function closeOpenTurn(session, cause) {
   }
   if (openTurn === null) return false
   const texts = CLOSER_TEXT[cause] || CLOSER_TEXT.interrupted
+  // the reply that was being written when the system closed the app
+  if (stepOpen && live && live.text) session.append('assistant/message', { content: [{ type: 'text', text: live.text }], interrupted: true, model: live.model, provider: live.provider, stopReason: 'aborted' })
   for (const id in calls) {
     if (answered[id]) continue
     session.append('tool/result', {

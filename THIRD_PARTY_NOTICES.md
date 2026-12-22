@@ -10,3 +10,5 @@
 | [appx-util](https://github.com/OSInside/appx-util) | APPX packing/signing build tool (`tools/bin/appx`, not shipped in the app) | MPL-2.0 (see tools/bin/appx-util-LICENSE) |
 | [resvg-js](https://github.com/yisibl/resvg-js) | Icon rendering at build time (not shipped) | MPL-2.0 |
 | Rollup, Babel, acorn | Build tooling (not shipped) | MIT |
+
+The whale in `src/ui/brand.js` and the icons rendered from it is the DeepSeek logo, a trademark of DeepSeek, used here in a personal, unofficial build. DSH Mobile is not affiliated with or endorsed by DeepSeek; replace the logo before distributing the app publicly.

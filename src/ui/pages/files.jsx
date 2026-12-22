@@ -3,7 +3,8 @@ import { useState, useEffect } from 'preact/hooks'
 import { Icon } from '../icons.jsx'
 import { t } from '../i18n.js'
 import { ui, navigate, menu, prompt, confirm, toast, back } from '../store.js'
-import { Page, ListItem, Empty, Spinner, Button, Toggle, copyText } from '../components.jsx'
+import { Page, ListItem, Empty, Spinner, Button, Toggle, Holdable, copyText } from '../components.jsx'
+import { messageMenu, blockTextAt } from '../copy.jsx'
 import { Markdown } from '../markdown.jsx'
 import { join, basename, extname, dirname, relative } from '../../core/paths.js'
 import { bytesToBase64, errorMessage } from '../../core/util.js'
@@ -99,12 +100,17 @@ export function PreviewPage({ params }) {
         const st = await rt.vfs.stat(path)
         if (!st) throw new Error('not found: ' + path)
         if (st.type === 'dir') { navigate('files', { root: path }); return }
+        // Media and other large files must be opened by the system rather than
+        // copied into the JS heap and decoded as text.
+        if (ui.platform.openFile && (st.size > 8 * 1024 * 1024 || /\.(mp3|m4a|aac|flac|wav|ogg|opus|wma|alac|aiff|ape|mp4|m4v|mkv|mov|avi|wmv|webm|mpeg|mpg|3gp|ts|pdf|docx?|xlsx?|pptx?|zip|appx|appxbundle)$/i.test(path))) {
+          if (alive) setState({ binary: true, size: st.size }); return
+        }
         const bytes = await rt.vfs.readBytes(path)
         const img = sniffImage(bytes)
         if (img) { if (alive) setState({ image: `data:${img};base64,${bytesToBase64(bytes)}` }); return }
         const text = await rt.vfs.readText(path)
         if (alive) { setState({ text }); setDraft(text) }
-      } catch (e) { if (alive) setState({ error: errorMessage(e) }) }
+      } catch (e) { if (alive) setState(ui.platform.openFile && (e.code === 'FS_BINARY' || e.code === 'FS_NOT_TEXT') ? { binary: true } : { error: errorMessage(e) }) }
     })()
     return () => { alive = false }
   }, [path])
@@ -116,13 +122,20 @@ export function PreviewPage({ params }) {
   return (
     <Page title={basename(path)} subtitle={path} actions={state.text !== undefined ? [
       editing ? <button key="s" className="icon-btn" onClick={save}><Icon name="check" size={20} /></button> : <button key="e" className="icon-btn" onClick={() => setEditing(true)}><Icon name="edit" size={20} /></button>,
-      <button key="c" className="icon-btn" onClick={() => copyText(state.text)}><Icon name="copy" size={20} /></button>,
+      <button key="t" className="icon-btn" onClick={() => navigate('select', { title: basename(path), text: state.text, markdown: isMd })} aria-label={t('selectText')}><Icon name="select" size={20} /></button>,
+      <button key="c" className="icon-btn" onClick={() => copyText(state.text)} aria-label={t('copy')}><Icon name="copy" size={20} /></button>,
     ] : null}>
       {state.loading ? <div className="pad"><Spinner /></div> : null}
+      {!state.loading && !state.error && ui.platform.openFile && !editing ? <div className="pad">
+        {state.binary && state.size !== undefined ? <div className="muted small" style={{ marginBottom: '8px' }}>{fmtSize(state.size)}</div> : null}
+        <Button kind="primary" icon="file" onClick={() => ui.platform.openFile(path).catch(e => toast(errorMessage(e), { kind: 'error' }))}>{t('openInApp')}</Button>
+      </div> : null}
       {state.error ? <div className="err pad">{state.error}</div> : null}
       {state.image ? <div className="pad center"><img className="preview-img" src={state.image} alt="" /></div> : null}
       {state.text !== undefined && editing ? <textarea className="input textarea mono editor" value={draft} onInput={e => setDraft(e.target.value)} /> : null}
-      {state.text !== undefined && !editing ? (isMd ? <div className="pad"><Markdown text={state.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /></div> : <pre className="code-view">{state.text}</pre>) : null}
+      {state.text !== undefined && !editing ? <Holdable className={isMd ? 'pad' : ''} onHold={target => messageMenu(isMd ? { markdown: state.text, text: state.text, title: basename(path), block: blockTextAt(target) } : { text: state.text, title: basename(path) })}>
+        {isMd ? <Markdown text={state.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /> : <pre className="code-view">{state.text}</pre>}
+      </Holdable> : null}
       {editing ? <div className="row gap pad"><Button onClick={() => { setEditing(false); setDraft(state.text) }}>{t('cancel')}</Button><Button kind="primary" onClick={save}>{t('save')}</Button></div> : null}
     </Page>
   )

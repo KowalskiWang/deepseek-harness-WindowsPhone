@@ -5,15 +5,14 @@ import { Resvg } from '@resvg/resvg-js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BRAND_BLUE, WHALE, whaleTransform } from '../src/ui/brand.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const BLUE = '#4d6bfe'
+const BLUE = BRAND_BLUE
 
-function mark(x, y, s, stroke) {
-  // ">_" prompt glyph inside an s×s box at (x, y)
-  const w = stroke || s * 0.085
-  return `<path d="M${x + s * 0.22} ${y + s * 0.3} L${x + s * 0.44} ${y + s * 0.5} L${x + s * 0.22} ${y + s * 0.7}" fill="none" stroke="#fff" stroke-width="${w}" stroke-linecap="square" stroke-linejoin="miter"/>
-  <path d="M${x + s * 0.5} ${y + s * 0.71} L${x + s * 0.78} ${y + s * 0.71}" fill="none" stroke="#fff" stroke-width="${w}" stroke-linecap="square"/>`
+/** The whale in the middle of an s×s box at (x, y). */
+function mark(x, y, s) {
+  return `<path transform="${whaleTransform(x + s / 2, y + s / 2, s * 0.7)}" d="${WHALE.d}" fill="#fff"/>`
 }
 
 function square(size, { bg = BLUE, pad = 0, transparent = false } = {}) {

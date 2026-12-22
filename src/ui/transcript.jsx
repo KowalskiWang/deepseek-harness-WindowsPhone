@@ -1,91 +1,21 @@
 import { h } from 'preact'
 import { useState } from 'preact/hooks'
 import { Icon } from './icons.jsx'
-import { Markdown } from './markdown.jsx'
+import { Markdown, StreamingMarkdown, Frozen } from './markdown.jsx'
 import { t } from './i18n.js'
-import { Dots, fmtTokens, copyText } from './components.jsx'
+import { Dots, Elapsed, Holdable, fmtTokens, copyText } from './components.jsx'
+import { messageMenu, blockTextAt } from './copy.jsx'
+import { timelineOf } from './timeline.js'
+import { plainText } from './markdown-parse.js'
+import { navigate } from './store.js'
 import { formatClock, clip, safeJsonParse } from '../core/util.js'
 import { CONTINUABLE } from '../core/llm/errors.js'
-
-const HIDDEN_SOURCES = { 'runtime-context': 1, instructions: 1, 'instructions-update': 1, skills: 1, 'time-context': 1, notice: 1, 'repeat-tool-reminder': 1, 'tool-context': 1 }
-
-/** Build the timeline (turns + markers) from session events. */
-export function buildTimeline(events) {
-  const items = []
-  let turn = null
-  const calls = {}
-  const pushMarker = (m) => { (turn ? turn.markers : items).push(m) }
-  for (const ev of events) {
-    const d = ev.data || {}
-    switch (ev.type) {
-      case 'turn/start':
-        turn = { kind: 'turn', turn: d.turn, seq: ev.seq, startedAt: ev.time, inputs: [], parts: [], markers: [], status: 'running', toolCount: 0, usage: null, deliverables: [], retries: [] }
-        items.push(turn)
-        break
-      case 'user/message': {
-        const src = d.source || { kind: 'human' }
-        if (ev.replace || src.kind === 'compaction') { (turn ? turn.markers : items).push({ kind: 'checkpoint', seq: ev.seq, text: (d.content && d.content[0] && d.content[0].text) || '' }); break }
-        const entry = { seq: ev.seq, time: ev.time, source: src, content: d.content || [], displayText: d.displayText }
-        if (HIDDEN_SOURCES[src.kind]) { pushMarker({ kind: 'context', seq: ev.seq, source: src.kind, text: (d.content && d.content[0] && d.content[0].text) || '' }); break }
-        if (turn && turn.status === 'running') {
-          if (turn.parts.length) turn.parts.push({ kind: 'steer', entry })
-          else turn.inputs.push(entry)
-        } else items.push({ kind: 'input', entry })
-        break
-      }
-      case 'assistant/message': {
-        if (!turn) break
-        for (const b of d.content || []) {
-          if (b.type === 'thinking') { if (b.text) turn.parts.push({ kind: 'thinking', text: b.text, seq: ev.seq }) }
-          else if (b.type === 'text') turn.parts.push({ kind: 'text', text: b.text, seq: ev.seq, interrupted: d.interrupted })
-          else if (b.type === 'tool-call') {
-            const part = { kind: 'tool', call: b, result: null, seq: ev.seq }
-            calls[b.id] = part
-            turn.parts.push(part)
-            turn.toolCount++
-          }
-        }
-        if (d.usage) {
-          const u = turn.usage || (turn.usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, requests: 0, model: d.model, provider: d.provider })
-          u.input += d.usage.input || 0; u.output += d.usage.output || 0; u.cacheRead += d.usage.cacheRead || 0; u.cacheWrite += d.usage.cacheWrite || 0; u.reasoning += d.usage.reasoning || 0; u.requests++
-          u.model = d.model; u.provider = d.provider
-        }
-        if (d.stopReason === 'length') turn.maxTokens = true
-        break
-      }
-      case 'tool/call': if (calls[d.id]) calls[d.id].startedAt = d.startedAt; break
-      case 'tool/result': {
-        const part = calls[d.callId]
-        if (part && !ev.replace) part.result = d
-        else if (part && ev.replace) part.result = Object.assign({}, part.result, { pruned: true })
-        break
-      }
-      case 'llm/retry': if (turn) turn.retries.push(d); break
-      case 'turn/end':
-        if (turn) { turn.status = d.reason; turn.error = d.error; turn.endedAt = ev.time; turn.durationMs = d.durationMs }
-        turn = null
-        break
-      case 'compaction/start': pushMarker({ kind: 'compacting', seq: ev.seq, id: d.compactionId }); break
-      case 'compaction/summary': pushMarker({ kind: 'compacted', seq: ev.seq, items: d.items, tokens: d.shadowedTokenCount, summary: d.summary }); break
-      case 'plan/mode': pushMarker({ kind: 'plan-mode', seq: ev.seq, active: d.active, by: d.by }); break
-      case 'goal/change': pushMarker({ kind: 'goal', seq: ev.seq, goal: d.goal, reason: d.reason }); break
-      case 'permission/preset': pushMarker({ kind: 'permission', seq: ev.seq, preset: d.preset }); break
-      case 'model/selection': pushMarker({ kind: 'model', seq: ev.seq, sel: d }); break
-      case 'session/end-seed': items.push({ kind: 'inherited', seq: ev.seq }); break
-      case 'subagent/finished': pushMarker({ kind: 'subagent-finished', seq: ev.seq, name: d.name, reason: d.reason, sessionId: d.sessionId }); break
-      case 'deliverables/present': if (turn) turn.deliverables = turn.deliverables.concat(d.files || []); break
-      case 'feedback': pushMarker({ kind: 'feedback', seq: ev.seq, rating: d.rating }); break
-      default: break
-    }
-  }
-  return items
-}
 
 // ---------------------------------------------------------------- tool rows
 
 const TOOL_ICON = {
   read: 'file', write: 'edit', edit: 'edit', apply_patch: 'edit', read_image: 'image', glob: 'search', grep: 'search',
-  todo_write: 'list', exit_plan_mode: 'plan', ask_user_question: 'question', present: 'download', web_search: 'globe', web_fetch: 'globe',
+  todo_write: 'list', exit_plan_mode: 'plan', ask_user_question: 'question', present: 'download', web_search: 'globe', web_fetch: 'globe', download_file: 'download',
   skill: 'sparkle', run_code: 'code', workflow: 'agent', subagent: 'agent', subagent_fork: 'agent', send_message: 'agent', list_agents: 'agent', wait_agent: 'clock',
   create_goal: 'goal', get_goal: 'goal', update_goal: 'goal', schedule_create: 'clock', schedule_edit: 'clock', schedule_list: 'clock', schedule_view: 'clock',
 }
@@ -109,6 +39,7 @@ export function toolTitle(call, result) {
     case 'ask_user_question': return { verb: t('tv_ask'), target: (a.questions || []).length + t('tv_questions') }
     case 'present': return { verb: t('tv_present'), target: (a.files || []).map(f => base(f.path)).join(', ') }
     case 'web_search': return { verb: t('tv_search'), target: (a.queries || []).join(' · ') }
+    case 'download_file': return { verb: t('tv_download'), target: base(disp.path || a.file_path || a.filename || a.url) }
     case 'web_fetch': return { verb: t('tv_fetch'), target: a.url }
     case 'skill': return { verb: t('tv_skill'), target: a.name }
     case 'run_code': return { verb: t('tv_code'), target: a.description || '' }
@@ -167,6 +98,7 @@ function ToolRow({ part, live, h: handlers, detailLevel }) {
   const disp = (result && result.display) || {}
   const failed = result && result.isError
   const outText = result ? (result.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n') : ''
+  const argText = open ? JSON.stringify(argsOf(call), null, 1) : ''
   const showInline = disp.kind === 'todo' || (disp.kind === 'diff' && detailLevel !== 'compact')
   return (
     <div className={'tool-row' + (failed ? ' failed' : '') + (running ? ' running' : '')}>
@@ -175,7 +107,7 @@ function ToolRow({ part, live, h: handlers, detailLevel }) {
         <span className="tool-verb">{title.verb}</span>
         <span className="tool-target">{title.target}</span>
         {title.stat ? <span className="tool-stat">{title.stat}</span> : null}
-        <span className="tool-state">{running ? <Dots /> : failed ? <Icon name="close" size={14} /> : (result.durationMs ? formatClock(result.durationMs) : <Icon name="check" size={14} />)}</span>
+        <span className="tool-state">{running ? <Dots /> : failed ? <Icon name="close" size={14} /> : (result.durationMs >= 1000 ? formatClock(result.durationMs) : <Icon name="check" size={14} />)}</span>
       </div>
       {running && live && live.toolProgress && live.toolProgress.kind === 'workflow' ? (
         <div className="tool-sub">
@@ -195,19 +127,21 @@ function ToolRow({ part, live, h: handlers, detailLevel }) {
       {!open && disp.kind === 'subagent' ? (
         <div className="tool-sub"><a href="#" className="md-link" onClick={(e) => { e.preventDefault(); handlers.openSession(disp.sessionId) }}>{disp.name} →</a></div>
       ) : null}
+      {disp.kind === 'download' && !failed ? <div className="deliverable" onClick={() => handlers.openFile(disp.path)}><Icon name="file" size={16} /><span>{base(disp.path)}</span><span className="muted">{Math.round(disp.size / 1024)} KB · {t('openFile')}</span></div> : null}
       {!open && disp.kind === 'present' ? (
         <div className="deliverables">{disp.files.map((f, i) => <div key={i} className="deliverable" onClick={() => handlers.openFile(f.path)}><Icon name="file" size={16} /><span>{base(f.path)}</span><span className="muted">{f.description}</span></div>)}</div>
       ) : null}
       {open ? (
         <div className="tool-detail">
           <div className="tool-detail-label">{t('input')}</div>
-          <pre className="tool-pre">{clip(JSON.stringify(argsOf(call), null, 1), 6000)}</pre>
-          {result ? <div className="tool-detail-label">{t('output')}{result.durationMs ? ' · ' + formatClock(result.durationMs) : ''}</div> : null}
+          <Holdable onHold={() => messageMenu({ text: argText, title: title.verb })}><pre className="tool-pre">{clip(argText, 6000)}</pre></Holdable>
+          {result ? <div className="tool-detail-label">{t('output')}{result.durationMs >= 1000 ? ' · ' + formatClock(result.durationMs) : ''}</div> : null}
           {disp.kind === 'diff' && disp.diff ? <DiffView diff={disp.diff} max={600} /> : null}
           {disp.kind === 'todo' ? <TodoList todos={disp.todos} /> : null}
-          {result ? <pre className={'tool-pre' + (failed ? ' error' : '')}>{clip(outText, 12000)}</pre> : null}
+          {result ? <Holdable onHold={() => messageMenu({ text: outText, title: title.verb })}><pre className={'tool-pre' + (failed ? ' error' : '')}>{clip(outText, 12000)}</pre></Holdable> : null}
           <div className="tool-detail-actions">
-            <a href="#" onClick={(e) => { e.preventDefault(); copyText(outText) }}>{t('copy')}</a>
+            <button className="chip" onClick={() => copyText(argText)}><Icon name="copy" size={13} />{t('copyInput')}</button>
+            {result ? <button className="chip" onClick={() => copyText(outText)}><Icon name="copy" size={13} />{t('copyOutput')}</button> : null}
           </div>
         </div>
       ) : null}
@@ -217,12 +151,14 @@ function ToolRow({ part, live, h: handlers, detailLevel }) {
 
 function Thinking({ text, live }) {
   const [open, setOpen] = useState(false)
-  const preview = clip(String(text || '').replace(/\s+/g, ' ').trim(), 90)
+  const src = String(text || '')
+  // while it is being written the end is the interesting part
+  const preview = open ? '' : clip((live ? src.slice(-160) : src.slice(0, 300)).replace(/\s+/g, ' ').trim().slice(live ? -60 : 0), 90)
   return (
-    <div className={'thinking' + (open ? ' open' : '')} onClick={() => setOpen(!open)}>
-      <div className="thinking-head"><Icon name="sparkle" size={14} /><span>{live ? t('think') : t('thought')}</span>{!open ? <span className="thinking-preview">{preview}</span> : null}</div>
+    <Holdable className={'thinking' + (open ? ' open' : '')} onHold={() => messageMenu({ text: src, title: t('thought') })}>
+      <div className="thinking-head" onClick={() => setOpen(!open)}><Icon name="sparkle" size={14} /><span>{live ? t('think') : t('thought')}</span>{!open ? <span className="thinking-preview">{preview}</span> : null}</div>
       {open ? <div className="thinking-body">{text}</div> : null}
-    </div>
+    </Holdable>
   )
 }
 
@@ -234,7 +170,7 @@ function sourceLabel(src) {
     case 'schedule': return t('src_schedule') + (src.title || '')
     case 'subagent': return t('src_subagent') + src.from + (src.reason === 'completed' ? t('src_done') : t('src_ended'))
     case 'agent': return t('src_from') + src.from + t('src_msg')
-    case 'continue': return t('src_continue')
+    case 'continue': return t(src.resumed ? (src.auto ? 'src_resumed' : 'src_resume') : 'src_continue')
     default: return src.skill ? '/' + src.skill : ''
   }
 }
@@ -258,7 +194,7 @@ function InputBubble({ entry, handlers }) {
       <div className="bubble">
         {label ? <div className="bubble-label">{label}</div> : null}
         {images.length ? <div className="bubble-images">{images.map((im, i) => <img key={i} src={`data:${im.mime};base64,${im.data}`} alt="" onClick={() => handlers.viewImage(im)} />)}</div> : null}
-        {text ? <div className="bubble-text">{text}</div> : null}
+        {text ? <Holdable className="bubble-text" onHold={() => messageMenu({ text, draftId: handlers.draftId, editable: true })}>{text}</Holdable> : null}
       </div>
     </div>
   )
@@ -282,7 +218,7 @@ function Marker({ m, handlers, level }) {
 
 // ---------------------------------------------------------------- turns
 
-function TurnView({ turn, live, isLast, agentStatus, handlers, settings }) {
+function TurnView({ turn, live, isLast, agentStatus, handlers, settings, follow }) {
   const level = settings.workDetails || 'detailed'
   const running = turn.status === 'running'
   const [expanded, setExpanded] = useState(null)
@@ -298,45 +234,48 @@ function TurnView({ turn, live, isLast, agentStatus, handlers, settings }) {
   const isOpen = expanded === null ? (level === 'verbose' || running || (!collapsedDefault)) : expanded
   const duration = turn.durationMs || (turn.endedAt ? turn.endedAt - turn.startedAt : Date.now() - turn.startedAt)
   const finalText = finalTexts.map(p => p.text).join('\n\n')
-  const showWork = workItems.length > 0 || (running && live)
-  const retry = running && turn.retries.length ? turn.retries[turn.retries.length - 1] : null
+  const showWork = workItems.length > 0
+  const [earlier, setEarlier] = useState(0) // steps shown beyond the newest ones
+  const firstStep = Math.max(0, workItems.length - STEPS_SHOWN - earlier)
+  const retry = running && turn.retries.length && !(live && live.blocks.length) ? turn.retries[turn.retries.length - 1] : null
   return (
     <div className="turn">
       {turn.inputs.map((e, i) => <InputBubble key={i} entry={e} handlers={handlers} />)}
       {turn.markers.filter(m => m.kind !== 'context' || level === 'verbose').map((m, i) => <Marker key={'m' + i} m={m} handlers={handlers} level={level} />)}
       {showWork ? (
         <div className={'work' + (isOpen ? ' open' : '')}>
-          {(!running || workItems.length) ? (
-            <div className="work-head" onClick={() => setExpanded(!isOpen)}>
-              <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={14} />
-              <span>{running ? t('deepDiving') + ' ' + formatClock(duration) : t('completedIn', { d: formatClock(duration) })}{turn.toolCount ? ' · ' + t('toolCalls', { n: turn.toolCount }) : ''}</span>
-            </div>
-          ) : null}
+          <div className="work-head" onClick={() => setExpanded(!isOpen)}>
+            <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={14} />
+            <span>{running ? <span>{t('deepDiving')} <Elapsed since={turn.startedAt} /></span> : t(['aborted', 'interrupted', 'error'].indexOf(turn.status) >= 0 ? 'ranFor' : 'completedIn', { d: formatClock(duration) })}{turn.toolCount ? ' · ' + t('toolCalls', { n: turn.toolCount }) : ''}</span>
+          </div>
           {isOpen ? (
             <div className="work-body">
-              {workItems.map((p, i) => {
-                if (p.kind === 'thinking') return level === 'compact' ? null : <Thinking key={i} text={p.text} />
-                if (p.kind === 'tool') return <ToolRow key={i} part={p} live={isLast ? live : null} h={handlers} detailLevel={level} />
+              {firstStep ? <button className="load-earlier" onClick={() => setEarlier(earlier + 100)}>{t('earlierSteps', { n: firstStep })}</button> : null}
+              {workItems.slice(firstStep).map((p, k) => {
+                const i = firstStep + k
+                if (p.kind === 'thinking') return level === 'compact' ? null : <Frozen key={i} stamp="" draw={() => <Thinking text={p.text} />} />
+                // a finished step never changes again; the running one shows live progress
+                if (p.kind === 'tool') return p.result ? <Frozen key={i} stamp={p.rev + level} draw={() => <ToolRow part={p} live={null} h={handlers} detailLevel={level} />} /> : <ToolRow key={i} part={p} live={isLast ? live : null} h={handlers} detailLevel={level} />
                 if (p.kind === 'steer') return <InputBubble key={i} entry={p.entry} handlers={handlers} />
-                if (p.kind === 'text') return <div key={i} className="work-text"><Markdown text={p.text} onLink={handlers.onLink} onCopy={handlers.copy} /></div>
+                if (p.kind === 'text') return <Frozen key={i} stamp="" draw={() => <Answer className="work-text" text={p.text} handlers={handlers} />} />
                 return null
               })}
             </div>
           ) : null}
         </div>
       ) : null}
-      {running && live ? <LiveBlocks live={live} handlers={handlers} /> : null}
+      {running && live ? <LiveBlocks live={live} handlers={handlers} follow={follow} /> : null}
       {finalText ? (
         <div className="answer">
-          <Markdown text={finalText} onLink={handlers.onLink} onCopy={handlers.copy} />
-          {finalTexts.some(p => p.interrupted) ? <div className="muted small">（{t('stopped')}）</div> : null}
+          <Answer text={finalText} handlers={handlers} />
+          {turn.status !== 'aborted' && finalTexts.some(p => p.interrupted) ? <div className="muted small">（{t('cutOff')}）</div> : null}
         </div>
       ) : null}
       {turn.deliverables.length ? (
         <div className="deliverables">{turn.deliverables.map((f, i) => <div key={i} className="deliverable" onClick={() => handlers.openFile(f.path)}><Icon name="file" size={16} /><span>{base(f.path)}</span><span className="muted">{f.description}</span></div>)}</div>
       ) : null}
-      {retry ? <div className="retry-row"><Icon name="refresh" size={14} />{t('retrying', { n: retry.attempt, max: retry.max || '∞', s: Math.round(retry.delayMs / 1000) })} · {retry.code}</div> : null}
-      {running && !live && agentStatus === 'running' ? <div className="status-line"><span className="whale" />{t('deepDiving')} {formatClock(duration)} <Dots /></div> : null}
+      {retry ? <div className="retry-row"><Icon name="refresh" size={14} />{retry.code === 'OFFLINE' ? t('offlineWaiting') : t('retrying', { n: retry.attempt, max: retry.max || '∞', s: Math.round(retry.delayMs / 1000) }) + ' · ' + retry.code}</div> : null}
+      {running && !live && agentStatus === 'running' ? <div className="status-line"><span className="whale" />{t('deepDiving')} <Elapsed since={turn.startedAt} /> <Dots /></div> : null}
       {turn.status === 'error' ? (
         <div className="error-row">
           <Icon name="warning" size={16} />
@@ -347,6 +286,12 @@ function TurnView({ turn, live, isLast, agentStatus, handlers, settings }) {
           {isLast && turn.error && (CONTINUABLE.indexOf(turn.error.code) >= 0) ? <button className="btn btn-small" onClick={handlers.continueGen}><Icon name="play" size={14} />{t('continueGen')}</button> : null}
         </div>
       ) : null}
+      {turn.status === 'interrupted' && isLast ? (
+        <div className="warn-row interrupted-row">
+          <Icon name="warning" size={16} /><span className="flex1">{t('turnInterrupted')}</span>
+          <button className="btn btn-small" onClick={handlers.resumeTurn}><Icon name="play" size={14} />{t('resumeTurn')}</button>
+        </div>
+      ) : null}
       {turn.status === 'aborted' ? <div className="muted small stopped">{t('stopped')}</div> : null}
       {turn.maxTokens ? <div className="warn-row"><Icon name="warning" size={14} />{t('maxTokens')}</div> : null}
       {!running && finalText ? <TurnActions turn={turn} text={finalText} handlers={handlers} settings={settings} isLast={isLast} /> : null}
@@ -354,30 +299,42 @@ function TurnView({ turn, live, isLast, agentStatus, handlers, settings }) {
   )
 }
 
+/** Steps of a long task drawn at first; the rest is a tap away. */
+const STEPS_SHOWN = 40
+
+function Answer({ text, handlers, className }) {
+  let root = null
+  return (
+    <Holdable className={className} onHold={target => messageMenu({ markdown: text, text, block: blockTextAt(target, root), draftId: handlers.draftId })}>
+      <div ref={(el) => { root = el }}><Markdown text={text} onLink={handlers.onLink} onCopy={handlers.copy} /></div>
+    </Holdable>
+  )
+}
+
 function TurnActions({ turn, text, handlers, settings, isLast }) {
   const u = turn.usage
-  const cachePct = u && (u.input + u.cacheRead) ? Math.round(100 * u.cacheRead / (u.input + u.cacheRead)) : 0
   return (
     <div className="turn-actions">
-      <button className="icon-btn small" onClick={() => handlers.copy(text)} aria-label={t('copy')}><Icon name="copy" size={16} /></button>
+      <button className="icon-btn small" onClick={() => copyText(plainText(text))} aria-label={t('copy')}><Icon name="copy" size={16} /></button>
+      <button className="icon-btn small" onClick={() => navigate('select', { text, markdown: true })} aria-label={t('selectText')}><Icon name="select" size={16} /></button>
       <button className="icon-btn small" onClick={() => handlers.feedback(turn, 'good')} aria-label={t('goodResponse')}><Icon name="thumbUp" size={16} /></button>
       <button className="icon-btn small" onClick={() => handlers.feedback(turn, 'bad')} aria-label={t('badResponse')}><Icon name="thumbDown" size={16} /></button>
       {isLast ? <button className="icon-btn small" onClick={() => handlers.branch(turn)} aria-label={t('branch')}><Icon name="fork" size={16} /></button> : null}
       {u && settings.usageDisplay !== 'compact' ? (
-        <span className="usage-chip" onClick={() => handlers.turnUsage(turn)}>{fmtTokens(u.input + u.cacheRead + u.cacheWrite)}↑ {fmtTokens(u.output)}↓ · {t('cacheHit', { p: cachePct })}</span>
+        <span className="usage-chip" onClick={() => handlers.turnUsage(turn)}>{fmtTokens(u.input + u.cacheRead + u.cacheWrite)}↑ {fmtTokens(u.output)}↓</span>
       ) : null}
     </div>
   )
 }
 
-function LiveBlocks({ live, handlers }) {
+function LiveBlocks({ live, handlers, follow }) {
   const blocks = live.blocks.filter(Boolean)
-  if (!blocks.length) return <div className="status-line"><span className="whale" />{t('deepDiving')} {formatClock(Date.now() - live.startedAt)} <Dots /></div>
+  if (!blocks.length) return <div className="status-line"><span className="whale" />{t('deepDiving')} <Elapsed since={live.startedAt} /> <Dots /></div>
   return (
     <div className="live">
       {blocks.map((b, i) => {
         if (b.type === 'thinking') return <Thinking key={i} text={b.text} live />
-        if (b.type === 'text') return <div key={i} className="answer streaming"><Markdown text={b.text} onLink={handlers.onLink} /></div>
+        if (b.type === 'text') return <div key={i} className="answer streaming"><StreamingMarkdown text={b.text} follow={follow} onLink={handlers.onLink} onCopy={handlers.copy} /></div>
         if (b.type === 'tool-call') return <div key={i} className="tool-row running"><div className="tool-head"><Icon name={TOOL_ICON[b.name] || 'bolt'} size={16} /><span className="tool-verb">{b.name}</span><span className="tool-target muted">{b.text ? b.text.length + ' chars' : ''}</span><span className="tool-state"><Dots /></span></div></div>
         return null
       })}
@@ -385,8 +342,9 @@ function LiveBlocks({ live, handlers }) {
   )
 }
 
-export function Transcript({ agent, handlers, settings, limit }) {
-  const items = buildTimeline(agent.session.events)
+/** follow: the page is scrolled to the end and stays there as text arrives. */
+export function Transcript({ agent, handlers, settings, limit, follow }) {
+  const items = timelineOf(agent.session)
   const turns = items
   const start = Math.max(0, turns.length - limit)
   const shown = turns.slice(start)
@@ -396,7 +354,12 @@ export function Transcript({ agent, handlers, settings, limit }) {
     <div className="transcript">
       {start > 0 ? <button className="load-earlier" onClick={handlers.loadEarlier}>{t('loadEarlier')}</button> : (agent.session.events.length ? <div className="muted small center">{t('startOfConversation')}</div> : null)}
       {shown.map((it, i) => {
-        if (it.kind === 'turn') return <TurnView key={'t' + it.seq} turn={it} live={i === lastTurnIdx ? agent.live : null} isLast={i === lastTurnIdx} agentStatus={agent.status} handlers={handlers} settings={settings} />
+        if (it.kind === 'turn') {
+          const isLast = i === lastTurnIdx
+          const draw = () => <TurnView turn={it} live={isLast ? agent.live : null} isLast={isLast} agentStatus={agent.status} handlers={handlers} settings={settings} follow={follow} />
+          // only the running turn is redrawn while a reply streams in
+          return <Frozen key={'t' + it.seq} stamp={it.status === 'running' ? {} : [it.rev, isLast, settings.workDetails, settings.usageDisplay, settings.language].join()} draw={draw} />
+        }
         if (it.kind === 'input') return <InputBubble key={'i' + it.entry.seq} entry={it.entry} handlers={handlers} />
         if (it.kind === 'inherited') return <div key={'h' + it.seq} className="inherited">{t('inherited')}</div>
         return <Marker key={'x' + (it.seq || i)} m={it} handlers={handlers} level={settings.workDetails} />

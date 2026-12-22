@@ -13,11 +13,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { WHALE, whaleTransform } from '../src/ui/brand.js'
 import { themes } from '../src/styles/tokens.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dev = process.argv.includes('--dev')
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+// Which phones the APPX layout is for: w10m (Windows 10 Mobile: Edge engine, unlimited
+// background tasks) or wp81 (Windows Phone 8.1, whose installer accepts only the old manifest).
+const APPX_TARGET = process.env.APPX_TARGET || 'w10m'
+if (!['w10m', 'wp81'].includes(APPX_TARGET)) throw new Error('APPX_TARGET must be w10m or wp81')
 const BUILD_ID = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
 
 // polyfills: 'usage' injects only what the bundle's own code uses (the app);
@@ -112,7 +117,7 @@ async function bundle(input, outFile, globals = {}) {
     name: globals.name,
     sourcemap: false,
     banner: `/* DSH Mobile ${pkg.version} (${BUILD_ID}) — MIT. Ported from DeepSeek Harness (MIT, (c) 2026 DeepSeek). */`,
-    intro: `var __DSH_VERSION__ = ${JSON.stringify(pkg.version)}; var __DSH_BUILD__ = ${JSON.stringify(BUILD_ID)};`,
+    intro: `var __DSH_VERSION__ = ${JSON.stringify(pkg.version)}; var __DSH_BUILD__ = ${JSON.stringify(BUILD_ID)}; var __DSH_MEDIA_SMOKE__ = ${process.env.DSH_MEDIA_SMOKE === '1' ? 'true' : 'false'};`,
   })
   await build.close()
 }
@@ -170,13 +175,14 @@ async function main() {
   // index.html: the web build gets an AppCache manifest so the pinned tile
   // keeps working when the gateway is briefly offline; the APPX build must not.
   const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8')
+    .replace('__LOGO__', () => `<svg width="64" height="64" viewBox="0 0 64 64"><path fill="#fff" transform="${whaleTransform(32, 32, 45)}" d="${WHALE.d}"/></svg>`)
     .replace(/__BUILD__/g, BUILD_ID).replace(/__VERSION__/g, pkg.version)
   fs.writeFileSync(path.join(web, 'index.html'), html.replace('<html', '<html manifest="dsh.appcache"'))
 
   // --- APPX layout (same files, no AppCache, plus manifest and tile images)
   copyDir(web, appx)
   fs.writeFileSync(path.join(appx, 'index.html'), html)
-  const manifest = fs.readFileSync(path.join(root, 'appx/AppxManifest.xml'), 'utf8')
+  const manifest = fs.readFileSync(path.join(root, APPX_TARGET === 'wp81' ? 'appx/AppxManifest.xml' : 'appx/AppxManifest.w10m.xml'), 'utf8')
     .replace(/__VERSION__/g, toAppxVersion(pkg.version))
   fs.writeFileSync(path.join(appx, 'AppxManifest.xml'), manifest)
   copyDir(path.join(root, 'assets/tiles'), path.join(appx, 'images'))

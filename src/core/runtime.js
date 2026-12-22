@@ -1,15 +1,16 @@
 // Runtime: wires storage, settings, network, models, sessions, agents, tools,
 // skills, MCP and the scheduler. The UI talks only to this object.
-import { Emitter, shortId, makeError, errorMessage, clone } from './util.js'
+import { Emitter, shortId, makeError, errorMessage, clone, sleep } from './util.js'
 import { SettingsStore } from './settings.js'
 import { WorkspaceStore } from './workspaces.js'
 import { SessionStore, textOfBlocks } from './session.js'
 import { createNet } from './net.js'
 import { LlmService } from './llm/index.js'
-import { Agent, PERMISSION_PRESETS } from './agent.js'
+import { Agent, PERMISSION_PRESETS, MAX_AUTO_RESUMES } from './agent.js'
 import { FS_TOOLS, sandboxAware, readTool, writeTool, editTool, applyPatchTool, readImageTool, globTool, grepTool } from './tools/fs-tools.js'
 import { todoWriteTool, exitPlanModeTool, askUserQuestionTool, presentTool } from './tools/basic-tools.js'
 import { createWebSearchTool, createWebFetchTool } from './tools/web-tools.js'
+import { createDownloadTool } from './tools/download-tool.js'
 import { createCodeTool } from './tools/code-tool.js'
 import { createSubagentTools } from './tools/subagent-tools.js'
 import { createWorkflowTool } from './tools/workflow-tool.js'
@@ -53,6 +54,8 @@ export class Runtime extends Emitter {
     this.agents = {}
     this.activeSessionId = null
     this.gatewayInfo = null
+    this.interrupted = [] // sessions whose turn the last run of the app did not finish
+    this._used = {} // session id -> when its agent was last asked for
     this._skills = { at: 0, key: '', list: [] }
     this.env = {
       llm: this.llm,
@@ -60,12 +63,13 @@ export class Runtime extends Emitter {
       settings: () => this.settings.get(),
       getCredential: id => this.settings.getCredential(id),
       codeRunner: platform.codeRunner,
+      downloadFile: platform.downloadFile,
       platformHint: () => platform.hint,
       /** Operational diagnostics (run_code outcomes…); the UI forwards them to the gateway log. */
       diagnostic: (kind, data) => this.emit('diagnostic', { kind, data }),
     }
     this.tools = {
-      web: [createWebSearchTool(this.env), createWebFetchTool(this.env)],
+      web: [createWebSearchTool(this.env), createWebFetchTool(this.env), createDownloadTool(this.env)],
       code: createCodeTool(this.env),
       goal: createGoalTools(),
       schedule: createScheduleTools(this.schedule),
@@ -77,20 +81,21 @@ export class Runtime extends Emitter {
 
   async init() {
     await this.vfs.mkdirp('/app')
-    await this.vfs.mkdirp('/tmp')
-    await this.settings.init()
-    await this.workspaces.init()
-    await this.sessions.init()
-    await this.schedule.init()
-    await installBundledSkills(this.vfs).catch(() => {})
-    await this.remote.init().catch(() => {})
+    // independent files: reading them side by side takes a phone a fraction of the time
+    await Promise.all([this.settings.init(), this.workspaces.init(), this.sessions.init(), this.schedule.init(), this.remote.init().catch(() => {}), this.vfs.mkdirp('/tmp').catch(() => {})])
+    this._bundled = installBundledSkills(this.vfs).catch(() => {}) // skillsFor() waits for it
     if (this.remote.running().length) this.remote.start()
     // sessions that were running when the app closed are idle now
-    for (const m of this.sessions.list()) if (m.status && m.status !== 'idle' && m.status !== 'failed') this.sessions.updateMeta(m.id, { status: 'idle' })
+    for (const m of this.sessions.list()) {
+      if (!m.status || m.status === 'idle' || m.status === 'failed') continue
+      if (!m.isSubagent) this.interrupted.push(m.id)
+      this.sessions.updateMeta(m.id, { status: 'idle' })
+    }
     this.settings.on('change', () => { this._skills.at = 0; this.emit('settings') })
     this.schedule.on('change', () => this.emit('schedule'))
     this.sessions.on('index', () => this.emit('sessions'))
     this.workspaces.on('change', () => this.emit('workspaces'))
+    if (this.platform.onNetworkChange) this.platform.onNetworkChange(() => this.emit('network'))
     this.probeGateway().catch(() => {})
     this.schedule.start()
   }
@@ -130,7 +135,62 @@ export class Runtime extends Emitter {
 
   // ------------------------------------------------------------------ sessions & agents
 
+  /**
+   * Pick up the tasks the system cut off when it closed the app, newest first.
+   * Returns the sessions, with whether each one was started again.
+   */
+  async resumeInterrupted() {
+    const metas = this.interrupted.splice(0).map(id => this.sessions.getMeta(id)).filter(m => m && !m.archived)
+    metas.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    const auto = this.settings.get().general.autoResume !== false
+    const out = []
+    for (const m of metas.slice(0, 3)) {
+      try {
+        const agent = await this.agentFor(m.id)
+        if (agent.wasInterrupted()) out.push({ agent, resumed: auto && (m.autoResumes || 0) < MAX_AUTO_RESUMES && agent.resumeInterrupted(true) })
+      } catch (e) { /* unreadable session */ }
+    }
+    return out
+  }
+
+  /**
+   * Free the memory of sessions nobody is using: their logs are on disk and reopen
+   * on demand. Keeps the open session and the `keep` most recently used ones; a
+   * session goes together with its subagents, and only when all of them are idle.
+   */
+  async trim(keep) {
+    const roots = Object.keys(this.agents).filter(id => !this.agents[id].parent)
+    const inUse = (id) => {
+      const a = this.agents[id]
+      return !a || !a.isParked() || this.activeSessionId === id || Object.keys(this.agents).some(k => this.agents[k].parent && this._rootOf(this.agents[k]) === a && this.activeSessionId === k)
+    }
+    const idle = roots.filter(id => !inUse(id)).sort((a, b) => (this._used[b] || 0) - (this._used[a] || 0))
+    let freed = 0
+    for (const id of idle.slice(keep || 0)) {
+      const root = this.agents[id]
+      const family = Object.keys(this.agents).filter(k => this.agents[k] === root || this._rootOf(this.agents[k]) === root)
+      for (const k of family) if (k !== id && !(await this._drop(k, () => !inUse(id)))) break
+      if (family.some(k => k !== id && this.agents[k])) continue
+      if (await this._drop(id, () => !inUse(id))) freed++
+    }
+    // logs opened without an agent (export, search)
+    for (const id of Object.keys(this.sessions.loaded)) if (!this.agents[id] && id !== this.activeSessionId) await this.sessions.unload(id, () => !this.agents[id])
+    return freed
+  }
+
+  _rootOf(agent) { let a = agent; while (a.parent) a = a.parent; return a }
+
+  async _drop(id, canDrop) {
+    const agent = this.agents[id]
+    if (!agent) return true
+    const used = this._used[id]
+    const ok = await this.sessions.unload(id, () => canDrop() && this.agents[id] === agent && this._used[id] === used)
+    if (ok) { delete this.agents[id]; delete this._used[id] }
+    return ok
+  }
+
   async agentFor(sessionId) {
+    this._used[sessionId] = Date.now()
     if (this.agents[sessionId]) return this.agents[sessionId]
     const session = await this.sessions.open(sessionId)
     if (this.agents[sessionId]) return this.agents[sessionId]
@@ -139,10 +199,15 @@ export class Runtime extends Emitter {
     return agent
   }
 
-  getAgent(sessionId) { return this.agents[sessionId] }
+  getAgent(sessionId) {
+    const a = this.agents[sessionId]
+    if (a) this._used[sessionId] = Date.now()
+    return a
+  }
 
   _attach(agent) {
     this.agents[agent.session.id] = agent
+    this._used[agent.session.id] = Date.now()
     agent.on('change', () => this.emit('agent', agent))
     agent.on('status', () => this.emit('sessions'))
   }
@@ -211,6 +276,7 @@ export class Runtime extends Emitter {
     const root = agent.projectRoot || await findProjectRoot(this.vfs, agent.cwd(), agent.workspaceRoot()).catch(() => agent.workspaceRoot())
     const key = root + '|' + JSON.stringify(this.settings.get().skills)
     if (this._skills.key === key && Date.now() - this._skills.at < 15000) return this._skills.list
+    if (this._bundled) await this._bundled
     const { skills } = await discoverSkills(this.vfs, skillRoots(root, this.settings.get().skills))
     this._skills = { at: Date.now(), key, list: skills }
     return skills
@@ -348,6 +414,31 @@ export class Runtime extends Emitter {
       }
     }
     return lines.join('\n')
+  }
+
+  /** The system is about to suspend the app, and may close it without another word. */
+  async suspend() {
+    for (const id in this.agents) { try { this.agents[id].snapshotLive() } catch (e) { /* keep saving the rest */ } }
+    await this.flush()
+  }
+
+  /**
+   * The app runs again after a suspension that began at `since`. Connections open
+   * then are dead after a long one; after a short one they may still deliver, so
+   * those get a moment to prove it before the turn asks again.
+   */
+  resume(since) {
+    const long = Date.now() - since > 15000
+    if (this.remote.running().length) this.remote.start()
+    if (long) return Promise.resolve(this.net.interrupt(since))
+    return new Promise(resolve => setTimeout(() => resolve(this.net.interrupt(since)), 5000))
+  }
+
+  /** Wait `ms`, or less if the phone's connection changes. Resolves to whether it did. */
+  async networkChange(ms, signal) {
+    let off
+    const changed = new Promise((resolve) => { off = this.on('network', () => resolve(true)) })
+    try { return await Promise.race([sleep(ms, signal).then(() => false), changed]) } finally { off() }
   }
 
   async flush() {

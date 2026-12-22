@@ -11,12 +11,13 @@ import { FilesPage, PreviewPage } from './pages/files.jsx'
 import { TextPage, ImagePage, PanelPage, AboutPage } from './pages/misc.jsx'
 import { SelfTestPage } from './pages/selftest.jsx'
 import { RemoteHomePage, RemoteFolderPage, RemoteChatPage } from './pages/remote.jsx'
+import { SelectPage } from './copy.jsx'
 import { t } from './i18n.js'
 
 const PAGES = {
   home: HomePage, chat: ChatPage, settings: SettingsPage, provider: ProviderPage, plugins: PluginsPage,
   automation: AutomationPage, task: TaskPage, files: FilesPage, preview: PreviewPage,
-  text: TextPage, image: ImagePage, panel: PanelPage, about: AboutPage, selftest: SelfTestPage,
+  text: TextPage, select: SelectPage, image: ImagePage, panel: PanelPage, about: AboutPage, selftest: SelfTestPage,
   remote: RemoteHomePage, 'remote-folder': RemoteFolderPage, 'remote-chat': RemoteChatPage,
 }
 

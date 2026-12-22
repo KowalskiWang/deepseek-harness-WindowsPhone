@@ -5,8 +5,9 @@ import { useState, useEffect, useRef, useReducer } from 'preact/hooks'
 import { Icon } from '../icons.jsx'
 import { t } from '../i18n.js'
 import { ui, navigate, replace, menu, confirm, toast } from '../store.js'
-import { Page, Section, ListItem, Empty, Button, Spinner, relTime, copyText } from '../components.jsx'
-import { Markdown } from '../markdown.jsx'
+import { Page, Section, ListItem, Empty, Button, Spinner, Holdable, relTime, copyText } from '../components.jsx'
+import { Markdown, Frozen } from '../markdown.jsx'
+import { messageMenu, blockTextAt } from '../copy.jsx'
 import { toolSummary, hasPending } from '../../core/remote-dsh.js'
 import { clip, throttle } from '../../core/util.js'
 
@@ -109,10 +110,10 @@ export function RemoteFolderPage({ params }) {
 function Thought({ it }) {
   const [open, setOpen] = useState(false)
   return (
-    <div className={'thinking' + (open ? ' open' : '')} onClick={() => setOpen(!open)}>
-      <div className="thinking-head"><Icon name="sparkle" size={14} /><span>{t('thought')}</span>{!open ? <span className="thinking-preview">{clip(it.text.replace(/\s+/g, ' '), 60)}</span> : null}</div>
+    <Holdable className={'thinking' + (open ? ' open' : '')} onHold={() => messageMenu({ text: it.text, title: t('thought') })}>
+      <div className="thinking-head" onClick={() => setOpen(!open)}><Icon name="sparkle" size={14} /><span>{t('thought')}</span>{!open ? <span className="thinking-preview">{clip(it.text.replace(/\s+/g, ' '), 60)}</span> : null}</div>
       {open ? <div className="thinking-body">{it.text}</div> : null}
-    </div>
+    </Holdable>
   )
 }
 
@@ -129,10 +130,10 @@ function Tool({ it }) {
         <span className="tool-state">{running ? <Spinner size={12} /> : failed ? '✗' : '✓'}</span>
       </div>
       {open ? (
-        <div>
+        <Holdable onHold={() => messageMenu({ text: [it.input === undefined ? '' : typeof it.input === 'string' ? it.input : JSON.stringify(it.input, null, 1), it.output || ''].filter(Boolean).join('\n\n'), title: it.title })}>
           {it.input !== undefined ? <pre className="tool-pre">{typeof it.input === 'string' ? it.input : JSON.stringify(it.input, null, 1)}</pre> : null}
           {it.output ? <pre className={'tool-pre' + (failed ? ' error' : '')}>{clip(it.output, 6000)}</pre> : null}
-        </div>
+        </Holdable>
       ) : null}
     </div>
   )
@@ -147,10 +148,12 @@ function Permission({ s, it }) {
     return <div className="marker"><Icon name="shield" size={13} />{label}{tool ? ' · ' + clip(String(toolSummary(tool)), 60) : ''}</div>
   }
   return (
-    <div className="card interact">
+    <div className="card interact interaction-card">
       <div className="interact-strip"><Icon name="shield" size={14} />{t('waitingForApproval')}</div>
+      <div className="interaction-content">
       <div className="interact-title">{t('dshPermTitle', { tool: tool ? tool.title : 'tool' })}</div>
-      {tool && tool.input !== undefined ? <pre className="tool-pre">{clip(typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input, null, 1), 1200)}</pre> : null}
+      {tool && tool.input !== undefined ? <pre className="tool-pre">{clip(typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input, null, 1), 12000)}</pre> : null}
+      </div>
       <div className="interact-buttons">
         {(it.options || []).slice().sort((a, b) => (/^allow/.test(a.kind) ? 1 : 0) - (/^allow/.test(b.kind) ? 1 : 0)).map(o => <Button key={o.optionId} kind={/^allow/.test(o.kind) ? 'primary' : undefined} onClick={() => answer(o.optionId)}>{/^allow_once/.test(o.kind) ? t('allowOnce') : /^reject/.test(o.kind) ? t('reject') : o.name}</Button>)}
       </div>
@@ -167,13 +170,20 @@ function End({ it }) {
 export function RemoteChatPage({ params }) {
   const remote = useRemote()
   const s = remote.get(params.sessionId)
-  const [text, setText] = useState('')
+  const draftId = 'remote:' + params.sessionId
+  ui.drafts = ui.drafts || {}
+  const [text, setText] = useState(() => ui.drafts[draftId] || '')
+  ui.drafts[draftId] = text
   const scrollRef = useRef(null)
   const stick = useRef(true)
   const inputRef = useRef(null)
   useEffect(() => { remote.start() }, [])
+  useEffect(() => { ui.emit('draft') }, [text])
+  useEffect(() => ui.on('compose', (id) => { if (id === draftId) { setText(ui.drafts[id]); setTimeout(() => { if (inputRef.current) inputRef.current.focus() }, 0) } }), [draftId])
   useEffect(() => { const el = scrollRef.current; if (el && stick.current) el.scrollTop = el.scrollHeight })
   useEffect(() => ui.on('keyboard', () => setTimeout(() => { const el = scrollRef.current; if (el && stick.current) el.scrollTop = el.scrollHeight }, 60)), [])
+  const pending = s && s.items.find(it => it.kind === 'permission' && !it.decided && it.requestId === s.pending)
+  useEffect(() => { if (pending && ui.platform.hideKeyboard) ui.platform.hideKeyboard() }, [pending && pending.requestId])
   if (!s) return <Page title={t('desktopDsh')}><Empty icon="terminal" text={t('dshMissing')} /></Page>
   const onScroll = () => { const el = scrollRef.current; if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
   const send = async () => {
@@ -196,9 +206,9 @@ export function RemoteChatPage({ params }) {
   const optionLabel = c => clip(flat(c).filter(o => o.value === c.currentValue).map(o => o.name || o.value)[0] || String(c.currentValue), 18)
   const usage = s.usage && s.usage.size ? Math.round(1000 * s.usage.used / s.usage.size) / 10 + '%' : ''
   return (
-    <Page title={s.title || baseName(s.cwd)} subtitle={s.cwd + (usage ? ' · ' + usage : '')} scrollRef={scrollRef} onScroll={onScroll}
+    <Page className={pending ? "awaiting-interaction" : ""} title={s.title || baseName(s.cwd)} subtitle={s.cwd + (usage ? ' · ' + usage : '')} scrollRef={scrollRef} onScroll={onScroll}
       actions={options.length ? options.map(c => <button key={c.id} className="chip chip-model" onClick={() => pick(c)}>{optionLabel(c)}</button>) : null}
-      appBar={(
+      appBar={pending ? <div className="interaction-pane" key={pending.requestId}><Permission s={s} it={pending} /></div> : (
         <div className="composer-wrap">
           <div className="composer">
             <textarea ref={inputRef} className="composer-input" rows={1} value={text} onInput={e => setText(e.target.value)} placeholder={t('dshPlaceholder')} />
@@ -215,11 +225,11 @@ export function RemoteChatPage({ params }) {
       <div className="transcript">
         {!s.items.length ? <div className="pad muted small">{t('dshFirstPrompt')}</div> : null}
         {s.items.map((it, i) => {
-          if (it.kind === 'user') return <div key={i} className="bubble-row"><div className="bubble"><div className="bubble-text">{it.text}</div></div></div>
+          if (it.kind === 'user') return <div key={i} className="bubble-row"><div className="bubble"><Holdable className="bubble-text" onHold={() => messageMenu({ text: it.text, draftId, editable: true })}>{it.text}</Holdable></div></div>
           if (it.kind === 'thought') return <Thought key={i} it={it} />
-          if (it.kind === 'message') return <div key={i} className="turn"><Markdown text={it.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /></div>
+          if (it.kind === 'message') return <Frozen key={i} stamp={it.text} draw={() => <Holdable className="turn" onHold={target => messageMenu({ markdown: it.text, text: it.text, block: blockTextAt(target), draftId })}><Markdown text={it.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /></Holdable>} />
           if (it.kind === 'tool') return <Tool key={i} it={it} />
-          if (it.kind === 'permission') return <Permission key={i} s={s} it={it} />
+          if (it.kind === 'permission') return it.decided ? <Permission key={i} s={s} it={it} /> : null
           if (it.kind === 'end') return <End key={i} it={it} />
           return null
         })}

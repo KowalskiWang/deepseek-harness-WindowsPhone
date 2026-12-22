@@ -15,6 +15,11 @@ import { dirname, isWithin } from './paths.js'
 
 const TIME_REFRESH_MS = 10 * 60 * 1000
 const REPEAT_THRESHOLDS = [3, 5, 8]
+const OFFLINE_POLL_MS = 30000
+/** Times in a row a task cut off by the system is picked up again by itself. */
+export const MAX_AUTO_RESUMES = 3
+const RESUME_PROMPT = 'The phone closed this app while the previous turn was still running, and the app has just been restarted. '
+  + 'Continue that task from where it stopped. Results already recorded above are still valid; before repeating an operation whose outcome is unknown, check the current state first.'
 
 export const PERMISSION_PRESETS = {
   'read-only': { sandbox: 'read-only', approval: 'ask' },
@@ -155,6 +160,46 @@ export class Agent extends Emitter {
     this.emitChange()
   }
 
+  // ------------------------------------------------------------------ the phone suspends or closes the app
+
+  /** Nothing here would be lost by dropping this agent from memory and reopening it later. */
+  isParked() {
+    return !this.running && !this.pending && !this.compacting && !this.titleBusy && !this.goal.armed && !this.pendingNotices.length
+      && !this.inbox.nextStep.length && !this.inbox.nextTurn.length && Object.keys(this.children).every(k => this.children[k].agent.isParked())
+  }
+
+  /** Record the reply being written, so it survives if the suspended app is closed. */
+  snapshotLive() {
+    const live = this.live
+    if (!live || live.snapshotChars === live.chars) return
+    const text = live.blocks.filter(b => b && b.type === 'text').map(b => b.text).join('\n\n')
+    if (!text.trim()) return
+    live.snapshotChars = live.chars
+    this.session.append('live/snapshot', { turn: live.turn, step: live.step, text, model: live.model, provider: live.provider })
+  }
+
+  /** The last turn ended because the app was closed under it. */
+  wasInterrupted() {
+    const end = this.session.last('turn/end')
+    return !this.running && !!end && end.data.reason === 'interrupted' && end.data.turn === this.session.turnCount()
+  }
+
+  /** Pick an interrupted turn up again. auto: at app start, without the user asking. */
+  resumeInterrupted(auto) {
+    if (!this.wasInterrupted()) return false
+    const count = (this.meta.autoResumes || 0) + 1
+    // a turn that keeps getting the app closed must not do so forever
+    if (auto && count > MAX_AUTO_RESUMES) return false
+    this.rt.sessions.updateMeta(this.session.id, { autoResumes: auto ? count : 0 })
+    const goal = this.goal.get()
+    if (goal && goal.phase === 'active' && this.meta.goalArmed) this.goal.armed = true
+    this.inbox.nextTurn.unshift({ id: shortId(8), at: Date.now(), content: [{ type: 'text', text: RESUME_PROMPT }], source: { kind: 'continue', resumed: true, auto: !!auto } })
+    this._persistInbox()
+    this.emitChange()
+    this._kick()
+    return true
+  }
+
   /** Move queued messages (all, or one id) into the running turn. */
   steerQueued(id) {
     const pick = id ? this.inbox.nextTurn.filter(m => m.id === id) : this.inbox.nextTurn.slice()
@@ -229,6 +274,7 @@ export class Agent extends Emitter {
     let turnSource = 'human'
     const turnStartedAt = Date.now()
     this.turnStats = { turn, steps: 0, toolCalls: 0, startedAt: turnStartedAt }
+    if (!!this.meta.goalArmed !== this.goal.armed) this.rt.sessions.updateMeta(this.session.id, { goalArmed: this.goal.armed })
     try {
       let first = true
       while (true) {
@@ -265,6 +311,7 @@ export class Agent extends Emitter {
     this._closeOpenStep()
     this.session.append('turn/end', { turn, reason, error, by, durationMs: Date.now() - turnStartedAt })
     this.turnCtl = null
+    if (this.meta.autoResumes) this.rt.sessions.updateMeta(this.session.id, { autoResumes: 0 })
     this.emitChange()
     if (reason === 'error' && !this.isSubagent) this.rt.notify('turn-failed', this, error)
     else if (!this.isSubagent) this.rt.notify('turn-done', this)
@@ -303,6 +350,24 @@ export class Agent extends Emitter {
 
   // ------------------------------------------------------------------ step
 
+  /**
+   * Send a model request. While the network is gone the request does not even leave the
+   * phone: keep trying until it does or the user stops the task. That costs no tokens
+   * and is not a retry.
+   */
+  async _whenReachable(signal, send) {
+    let told = false
+    for (let n = 0; ;) {
+      try { return await send() } catch (e) {
+        if (!e.unreachable || (signal && signal.aborted)) throw e
+        this.live = null
+        if (!told) { told = true; this.session.append('llm/retry', { attempt: 0, max: null, delayMs: 0, code: 'OFFLINE', message: e.message }) }
+        this.emitChange()
+        n = await this.rt.networkChange(Math.min(1000 * Math.pow(2, n), OFFLINE_POLL_MS), signal) ? 0 : n + 1
+      }
+    }
+  }
+
   visibleTools(route) {
     const ctx = { model: route && route.model, isSubagent: this.isSubagent, skills: this._skillsCache || [], agent: this, preset: this.meta.preset }
     return this.rt.toolsFor(this, ctx)
@@ -339,13 +404,16 @@ export class Agent extends Emitter {
     for (let attempt = 1; ; attempt++) {
       const messages = this.session.deriveMessages()
       const toolSchemas = tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters }))
-      const live = { turn, step, startedAt: Date.now(), blocks: [], attempt }
+      const live = { turn, step, startedAt: Date.now(), blocks: [], attempt, model: route.model.id, provider: route.provider.id }
       this.live = live
       this.emitChange()
       try {
-        result = await this.rt.llm.stream(route, {
-          messages, tools: toolSchemas, effort: route.effort, maxTokens, signal,
-          onEvent: (ev) => this._onStreamEvent(live, ev),
+        result = await this._whenReachable(signal, () => {
+          this.live = live
+          return this.rt.llm.stream(route, {
+            messages, tools: toolSchemas, effort: route.effort, maxTokens, signal,
+            onEvent: (ev) => this._onStreamEvent(live, ev),
+          })
         })
       } catch (e) {
         this.live = null
@@ -355,7 +423,15 @@ export class Agent extends Emitter {
           else this.session.append('assistant/attempt', { code: 'ABORTED' })
           throw abortError(signal.reason)
         }
-        this.session.append('assistant/attempt', { code: e.code, message: e.message, status: e.status })
+        this.session.append('assistant/attempt', { code: e.code, message: e.message, status: e.status, suspended: e.suspended })
+        if (e.suspended) {
+          // not the provider's fault: ask again right away, without using up a retry
+          attempt--
+          this.session.append('llm/retry', { attempt: 0, max: null, delayMs: 0, code: 'SUSPENDED', message: e.message })
+          this.emitChange()
+          await sleep(300, signal)
+          continue
+        }
         if (e.code === 'CONTEXT_WINDOW_EXCEEDED' && !overflowRetried) {
           overflowRetried = true
           await this.compact({ route, tools, system, keep: 0, reason: 'overflow', signal })
@@ -561,7 +637,7 @@ export class Agent extends Emitter {
       agent, session: this.session, sessionId: this.session.id, turn, turnSource, route,
       cwd: this.cwd(), vfs: this.rt.vfs, net: this.rt.net, llm: this.rt.llm, images: this.rt.platform.images,
       settings: () => this.rt.settings.get(),
-      sandbox: { mode: perm.sandbox, approvalPolicy: perm.approval, workspaceRoot: this.workspaceRoot(), writableRoots: ['/tmp'] },
+      sandbox: { mode: perm.sandbox, approvalPolicy: perm.approval, workspaceRoot: this.workspaceRoot(), writableRoots: ['/tmp'].concat(this.rt.platform.downloadRoots || []) },
       signal,
       requestApproval: req => agent.requestApproval(req, signal),
       askUser: qs => agent.askUser(qs, signal),
@@ -646,10 +722,10 @@ export class Agent extends Emitter {
         keep: keepTokens,
         llmCall: async (events, instruction) => {
           const messages = events.map(eventToMessage).concat([{ role: 'user', content: [{ type: 'text', text: instruction }] }])
-          const res = await this.rt.llm.stream(r, {
+          const res = await this._whenReachable(signal, () => this.rt.llm.stream(r, {
             messages, tools: t.map(x => ({ name: x.name, description: x.description, parameters: x.parameters })),
             maxTokens: 65536, signal, purpose: 'compaction',
-          })
+          }))
           return { content: res.content, usage: res.usage, provider: r.provider.id, model: r.model.id }
         },
         onPhase: () => this.emitChange(),
@@ -674,6 +750,7 @@ export class Agent extends Emitter {
       if (human.length >= 3) break
     }
     if (!human.length) return
+    this.titleBusy = true
     const words = collapseWhitespace(human[0]).split(' ').slice(0, 5).join(' ')
     this.rt.sessions.updateMeta(this.session.id, { title: truncateUtf8(words, 40) || 'Untitled', titleSource: 'fallback' })
     const efforts = route.model.efforts || []
@@ -691,7 +768,7 @@ export class Agent extends Emitter {
         this.rt.sessions.updateMeta(this.session.id, { title, titleSource: 'llm' })
         this.session.append('session/title', { title, source: 'llm' })
       }
-    }).catch(() => {})
+    }).catch(() => {}).then(() => { this.titleBusy = false })
   }
 
   // ------------------------------------------------------------------ subagent settlement
@@ -716,8 +793,12 @@ export class Agent extends Emitter {
 
   /** Sum of usage across the session (for the stats pills). */
   usageTotals() {
-    const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, requests: 0 }
-    for (const ev of this.session.events) {
+    // extended from the last call: the composer shows it on every frame
+    const u0 = this._usage || (this._usage = { at: 0, t: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, requests: 0 } })
+    const t = u0.t
+    const events = this.session.events
+    for (; u0.at < events.length; u0.at++) {
+      const ev = events[u0.at]
       if (ev.type !== 'assistant/message' || !ev.data.usage) continue
       const u = ev.data.usage
       t.input += u.input || 0; t.output += u.output || 0; t.cacheRead += u.cacheRead || 0; t.cacheWrite += u.cacheWrite || 0; t.reasoning += u.reasoning || 0
@@ -729,7 +810,9 @@ export class Agent extends Emitter {
   contextUsage() {
     try {
       const route = this.rt.llm.resolve(this.selection())
-      const used = measure(this.session.surface())
+      const surface = this.session.surface()
+      if (this._measured !== surface) { this._measured = surface; this._used = measure(surface) }
+      const used = this._used
       return { used, window: route.model.contextWindow, ratio: Math.min(1, used / route.model.contextWindow) }
     } catch (e) { return { used: 0, window: 0, ratio: 0 } }
   }

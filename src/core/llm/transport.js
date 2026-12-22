@@ -33,6 +33,8 @@ export async function postSse(net, { url, headers, body, signal, idleTimeoutMs =
   } catch (e) {
     if (failure) throw failure
     throw e
+  } finally {
+    ctl.release()
   }
   if (failure) throw failure
   if (res.status >= 400) throw classifyHttpError(res.status, res.text, res.headers)

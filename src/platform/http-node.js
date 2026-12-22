@@ -29,6 +29,7 @@ export function createNodeHttp() {
           const decoder = new StringDecoder('utf8')
           const chunks = []
           let text = ''
+          let received = 0
           const armIdle = () => {
             if (!opts.idleTimeoutMs) return
             clearTimeout(idleTimer)
@@ -37,7 +38,11 @@ export function createNodeHttp() {
           armIdle()
           res.on('data', (buf) => {
             armIdle()
-            if (opts.responseType === 'arraybuffer') { chunks.push(buf); return }
+            if (opts.responseType === 'arraybuffer') {
+              received += buf.length
+              if (opts.maxBytes && received > opts.maxBytes) { finish(makeError('DOWNLOAD_TOO_LARGE', 'File exceeds browser download limit')); req.destroy(); return }
+              chunks.push(buf); return
+            }
             const s = decoder.write(buf)
             text += s
             if (s && opts.onText) opts.onText(s, res.statusCode)

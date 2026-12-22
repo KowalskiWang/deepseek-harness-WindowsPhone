@@ -1,4 +1,5 @@
 import { h } from 'preact'
+import { BRAND_BLUE, WHALE, whaleTransform } from './brand.js'
 
 // 24×24 stroke icons drawn for this app (no third-party icon assets).
 const P = {
@@ -8,7 +9,8 @@ const P = {
   settings: 'M12 15.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM19.4 13a7.6 7.6 0 000-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 00-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 00-1.7 1l-2.4-1-2 3.4L6.6 11a7.6 7.6 0 000 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 001.7 1l.3 2.5h4l.4-2.5a7.6 7.6 0 001.7-1l2.4 1 2-3.4z',
   search: 'M10.5 17a6.5 6.5 0 100-13 6.5 6.5 0 000 13zM15.5 15.5L20 20',
   back: 'M15 5l-7 7 7 7',
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  more: 'M5 11.2a.8.8 0 100 1.6.8.8 0 000-1.6zM12 11.2a.8.8 0 100 1.6.8.8 0 000-1.6zM19 11.2a.8.8 0 100 1.6.8.8 0 000-1.6z',
+  select: 'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6M12 9v7',
   attach: 'M20 11.5l-7.8 7.8a5 5 0 01-7-7l7.8-7.8a3.3 3.3 0 014.7 4.7l-7.6 7.6a1.7 1.7 0 01-2.4-2.4l7-7',
   folder: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
   file: 'M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8zM14 3v5h5',
@@ -64,9 +66,8 @@ export function Icon({ name, size = 20, className = '', title }) {
 export function Logo({ size = 28 }) {
   return (
     <svg className="logo" width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" focusable="false">
-      <rect x="0" y="0" width="48" height="48" fill="#4d6bfe" />
-      <path d="M11 16l9 8-9 8" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="square" />
-      <path d="M24 33h13" fill="none" stroke="#fff" strokeWidth="4" strokeLinecap="square" />
+      <rect x="0" y="0" width="48" height="48" fill={BRAND_BLUE} />
+      <path d={WHALE.d} transform={whaleTransform(24, 24, 35)} fill="#fff" />
     </svg>
   )
 }

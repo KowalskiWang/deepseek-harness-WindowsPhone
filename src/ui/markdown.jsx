@@ -1,5 +1,8 @@
-import { h } from 'preact'
-import { parseBlocks, parseInline } from './markdown-parse.js'
+import { h, Component } from 'preact'
+import { useRef } from 'preact/hooks'
+import { parseBlocks, parseInline, splitChunks } from './markdown-parse.js'
+import { Icon } from './icons.jsx'
+import { t } from './i18n.js'
 
 // Markdown → Preact vnodes (GFM subset: headings, emphasis, code, fences, lists,
 // task lists, quotes, tables, links, images, rules). Builds DOM nodes directly,
@@ -73,24 +76,65 @@ function CodeBlock({ lang, text, ctx }) {
     <div className="md-pre">
       <div className="md-pre-bar">
         <span>{lang || 'text'}</span>
-        {ctx.onCopy ? <a href="#" className="md-pre-copy" onClick={(e) => { e.preventDefault(); ctx.onCopy(text) }}>⧉</a> : null}
+        {ctx.onCopy ? <button className="md-pre-copy" onClick={() => ctx.onCopy(text)}><Icon name="copy" size={14} />{t('copy')}</button> : null}
       </div>
       <pre><code>{text}</code></pre>
     </div>
   )
 }
 
-const cache = []
+/** Draws once and again only when `stamp` changes. */
+export class Frozen extends Component {
+  shouldComponentUpdate(next) { return next.stamp !== this.props.stamp }
+  render() { return this.props.draw() }
+}
+
+let cache = []
+function parsed(src) {
+  for (const c of cache) if (c.src === src) return c.blocks
+  const blocks = parseBlocks(src)
+  cache.push({ src, blocks })
+  if (cache.length > 60) cache.shift()
+  return blocks
+}
+export function clearMarkdownCache() { cache = [] }
+
 export function Markdown({ text, onLink, onCopy, className }) {
-  const src = String(text || '')
-  let blocks = null
-  for (const c of cache) if (c.src === src) { blocks = c.blocks; break }
-  if (!blocks) {
-    blocks = parseBlocks(src)
-    cache.push({ src, blocks })
-    if (cache.length > 60) cache.shift()
+  return <div className={'md ' + (className || '')}>{renderBlocks(parsed(String(text || '')), { onLink, onCopy })}</div>
+}
+
+const LIVE_PIECES = 12
+
+/**
+ * A reply that is still growing: finished pieces stay as they are, the last one
+ * is redrawn. While the page follows the end of the text, pieces far above the
+ * screen give way to an empty box of the same height, so a refresh costs the
+ * same after ten pages as after one; `follow` false (the user scrolls back)
+ * brings them back.
+ */
+export function StreamingMarkdown({ text, onLink, onCopy, follow }) {
+  const split = useRef(null)
+  const box = useRef(null)
+  const win = useRef({ from: 0, height: 0 })
+  const ctx = { onLink, onCopy }
+  split.current = splitChunks(text, split.current)
+  const chunks = split.current.chunks
+  const w = win.current
+  if (!follow) { w.from = 0; w.height = 0 } else if (chunks.length - w.from > LIVE_PIECES * 2 && box.current) {
+    // only what is already on the page has a known height; text that came in bulk goes next time
+    const drawn = box.current.querySelectorAll('.md-chunk')
+    const cut = Math.min(chunks.length - LIVE_PIECES - w.from, drawn.length - 1)
+    if (cut > 0) {
+      w.height += drawn[cut].offsetTop - drawn[0].offsetTop
+      w.from += cut
+    }
   }
-  return <div className={'md ' + (className || '')}>{renderBlocks(blocks, { onLink, onCopy })}</div>
+  return (
+    <div className="md" ref={box}>
+      {w.from ? <div key="above" style={{ height: w.height + 'px' }} /> : null}
+      {chunks.slice(w.from).map((c, k) => <Frozen key={w.from + k} stamp={c} draw={() => <div className="md-chunk">{renderBlocks(parseBlocks(c), ctx)}</div>} />)}
+    </div>
+  )
 }
 
 export { parseBlocks, parseInline }

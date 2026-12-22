@@ -54,6 +54,7 @@ export class GoalController {
 
   commit(goal, reason) {
     this.session.append('goal/change', { goal, reason })
+    if (this.agent.rt && !!this.agent.meta.goalArmed !== this.armed) this.agent.rt.sessions.updateMeta(this.session.id, { goalArmed: this.armed })
     this.agent.emitChange()
     return goal
   }

@@ -3,15 +3,19 @@ import { useState, useEffect } from 'preact/hooks'
 import { Icon, Logo } from '../icons.jsx'
 import { t } from '../i18n.js'
 import { ui, navigate, useRuntime } from '../store.js'
-import { Page, Section, ListItem, Empty, Button, Spinner, fmtTokens, copyText } from '../components.jsx'
+import { Page, Section, ListItem, Empty, Button, Spinner, Holdable, fmtTokens, copyText } from '../components.jsx'
+import { messageMenu, blockTextAt } from '../copy.jsx'
 import { Markdown } from '../markdown.jsx'
 import { formatClock } from '../../core/util.js'
 import { wsName } from './home.jsx'
 
 export function TextPage({ params }) {
   return (
-    <Page title={params.title || ''} actions={<button className="icon-btn" onClick={() => copyText(params.text)}><Icon name="copy" size={20} /></button>}>
-      <div className="pad"><Markdown text={params.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /></div>
+    <Page title={params.title || ''} actions={[
+      <button key="s" className="icon-btn" onClick={() => navigate('select', { title: params.title, text: params.text, markdown: true })} aria-label={t('selectText')}><Icon name="select" size={20} /></button>,
+      <button key="c" className="icon-btn" onClick={() => copyText(params.text)} aria-label={t('copy')}><Icon name="copy" size={20} /></button>,
+    ]}>
+      <Holdable className="pad" onHold={target => messageMenu({ markdown: params.text, text: params.text, title: params.title, block: blockTextAt(target) })}><Markdown text={params.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /></Holdable>
     </Page>
   )
 }

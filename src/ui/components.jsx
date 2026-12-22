@@ -3,6 +3,7 @@ import { useState, useRef, useEffect } from 'preact/hooks'
 import { Icon } from './icons.jsx'
 import { ui, back, closeOverlay, useUi, dialog, toast } from './store.js'
 import { t } from './i18n.js'
+import { formatClock } from '../core/util.js'
 
 export function Page({ title, subtitle, onBack, actions, children, appBar, className, header, scrollRef, onScroll }) {
   return (
@@ -55,27 +56,59 @@ export function Pivot({ tabs, active, onChange }) {
   )
 }
 
-/** Long press (pointer timer + contextmenu) for item menus. */
+const HOLD_MS = 500
+const HOLD_SLOP = 10 // px a resting finger may drift
+
+/**
+ * Long press (pointer timer + contextmenu) for item menus. onLongPress(target)
+ * gets the element under the finger. The tap that ends the press does nothing else.
+ */
 export function useLongPress(onLongPress) {
-  const timer = useRef(null)
-  const fired = useRef(false)
+  const st = useRef(null)
+  if (!st.current) st.current = { timer: null, fired: false, x: 0, y: 0 }
+  const s = st.current
+  s.run = onLongPress
+  const point = e => (e.touches && e.touches[0]) || e
+  const fire = (target) => {
+    s.fired = true
+    if (ui.platform && ui.platform.vibrate) ui.platform.vibrate(15)
+    s.run(target)
+  }
+  const cancel = () => { if (s.timer) { clearTimeout(s.timer); s.timer = null } }
   const start = (e) => {
-    fired.current = false
-    if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => { fired.current = true; onLongPress(e) }, 550)
+    const p = point(e)
+    s.fired = false
+    s.x = p.clientX; s.y = p.clientY
+    const target = e.target
+    cancel()
+    s.timer = setTimeout(() => { s.timer = null; fire(target) }, HOLD_MS)
   }
-  const cancel = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null } }
+  const move = (e) => {
+    const p = point(e)
+    if (s.timer && (Math.abs(p.clientX - s.x) > HOLD_SLOP || Math.abs(p.clientY - s.y) > HOLD_SLOP)) cancel()
+  }
+  const pointer = typeof window !== 'undefined' && !!window.PointerEvent
+  const press = pointer
+    ? { onPointerDown: start, onPointerMove: move, onPointerUp: cancel, onPointerCancel: cancel, onPointerLeave: cancel }
+    : { onTouchStart: start, onTouchMove: move, onTouchEnd: cancel, onTouchCancel: cancel }
   return {
-    onPointerDown: start, onPointerUp: cancel, onPointerCancel: cancel, onPointerLeave: cancel,
-    onTouchStart: start, onTouchEnd: cancel, onTouchMove: cancel,
-    onContextMenu: (e) => { e.preventDefault(); cancel(); if (!fired.current) { fired.current = true; onLongPress(e) } },
-    wasLongPress: () => fired.current,
+    handlers: Object.assign(press, {
+      onContextMenu: (e) => { e.preventDefault(); cancel(); if (!s.fired) fire(e.target) },
+      onClickCapture: (e) => { if (s.fired) { e.preventDefault(); e.stopPropagation() } },
+    }),
+    wasLongPress: () => s.fired,
   }
+}
+
+/** Content with a press-and-hold menu. */
+export function Holdable({ onHold, className, children, onClick }) {
+  const lp = useLongPress(onHold)
+  return <div className={'holdable ' + (className || '')} onClick={onClick && (e => { if (!lp.wasLongPress()) onClick(e) })} {...lp.handlers}>{children}</div>
 }
 
 export function ListItem({ icon, title, subtitle, right, onClick, onLongPress, className, children }) {
   const lp = useLongPress(onLongPress || (() => {}))
-  const handlers = onLongPress ? lp : {}
+  const handlers = onLongPress ? lp.handlers : {}
   return (
     <div className={'list-item ' + (className || '') + (onClick ? ' tappable' : '')} {...handlers}
       onClick={(e) => { if (onLongPress && lp.wasLongPress()) return; if (onClick) onClick(e) }}>
@@ -253,7 +286,7 @@ export function Overlays() {
         const Comp = registry[o.type]
         const isSheet = o.type === 'menu' || (Comp && Comp.sheet)
         return (
-          <div key={o.key} className={'overlay' + (isSheet ? ' overlay-sheet' : '')} onClick={(e) => { if (e.target === e.currentTarget && o.dismissable) closeOverlay(o, undefined) }}>
+          <div key={o.key} className={'overlay' + (isSheet ? ' overlay-sheet' : '')} onClick={(e) => { if (e.target === e.currentTarget && o.dismissable && Date.now() - o.openedAt > 350) closeOverlay(o, undefined) }}>
             {Comp ? <Comp o={o} /> : null}
           </div>
         )
@@ -286,12 +319,22 @@ export function copyText(text, title) {
 
 export function relTime(ms) {
   const d = Date.now() - ms
-  if (d < 60000) return 'now'
-  if (d < 3600000) return Math.floor(d / 60000) + 'min'
-  if (d < 86400000) return Math.floor(d / 3600000) + 'h'
-  if (d < 30 * 86400000) return Math.floor(d / 86400000) + 'd'
-  if (d < 365 * 86400000) return Math.floor(d / (30 * 86400000)) + 'mo'
-  return Math.floor(d / (365 * 86400000)) + 'y'
+  if (d < 60000) return t('rt_now')
+  if (d < 3600000) return t('rt_min', { n: Math.floor(d / 60000) })
+  if (d < 86400000) return t('rt_hour', { n: Math.floor(d / 3600000) })
+  if (d < 30 * 86400000) return t('rt_day', { n: Math.floor(d / 86400000) })
+  if (d < 365 * 86400000) return t('rt_month', { n: Math.floor(d / (30 * 86400000)) })
+  return t('rt_year', { n: Math.floor(d / (365 * 86400000)) })
+}
+
+/** Time since `since`, counting by itself once a second (the page around it is not redrawn). */
+export function Elapsed({ since }) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden) tick(x => x + 1) }, 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return <span>{formatClock(Math.max(0, Date.now() - since))}</span>
 }
 
 export function fmtTokens(n) {

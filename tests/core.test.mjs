@@ -12,12 +12,16 @@ import { applyPatchText } from '../src/core/tools/patch.js'
 import { runToolCall, executeBatch, validateArgs } from '../src/core/tools/runtime.js'
 import { globMatcher, resolve, parseGitignore, isIgnored } from '../src/core/paths.js'
 import { parseRrule, nextOccurrence } from '../src/core/rrule.js'
-import { Session, closeOpenTurn } from '../src/core/session.js'
+import { Session, closeOpenTurn, textOfBlocks } from '../src/core/session.js'
+import { Runtime } from '../src/core/runtime.js'
+import { createTimeline, buildTimeline } from '../src/ui/timeline.js'
+import { createUtf8Stream } from '../src/platform/http-winrt.js'
+import { uiSnapshot, restorablePages } from '../src/ui/ui-state.js'
 import { chooseRange, budget } from '../src/core/compaction.js'
 import { maskSecret, deepMerge } from '../src/core/settings.js'
 import { htmlToMarkdown } from '../src/core/html-markdown.js'
 import { parseFrontmatter, renderSkillCatalog } from '../src/core/skills.js'
-import { parseBlocks, parseInline } from '../src/ui/markdown-parse.js'
+import { parseBlocks, parseInline, splitChunks, plainText } from '../src/ui/markdown-parse.js'
 import { utf8Encode, utf8DecodeStrict, bytesToBase64, base64ToBytes } from '../src/core/util.js'
 import { unifiedDiff } from '../src/core/diff.js'
 import { runCode } from '../src/sandbox/interp.js'
@@ -296,4 +300,284 @@ test('run_code interpreter: modern syntax, tool calls, errors', async () => {
   assert.equal(r.value, "{ sum: 6, t: 'echo:42', z: 1 }".replace(/'/g, '"'))
   const e = await runCode('throw new TypeError("boom")', [], async () => '')
   assert.equal(e.error, 'TypeError: boom')
+})
+
+test('binary download selects phone media folder and preserves bytes', async () => {
+  const { createDownloadTool, downloadPath } = await import('../src/core/tools/download-tool.js')
+  const exec = fsExec()
+  exec.vfs.mount('/phone/music', new MemoryBackend())
+  exec.vfs.mount('/phone/videos', new MemoryBackend())
+  exec.vfs.mount('/phone/downloads', new MemoryBackend())
+  exec.sandbox.writableRoots.push('/phone/music/DSH', '/phone/videos/DSH', '/phone/downloads')
+  const bytes = Uint8Array.from([73, 68, 51, 0, 128, 255, 10])
+  const tool = createDownloadTool({ net: { request: async opts => { assert.equal(opts.responseType, 'arraybuffer'); return { status: 200, headers: { 'content-type': 'audio/mpeg', 'content-length': String(bytes.length) }, bytes } } } })
+  const out = await runToolCall(tool, { name: 'download_file', input: { url: 'https://example.com/sample.mp3' } }, exec)
+  assert.equal(out.isError, undefined)
+  assert.equal(out.display.path, '/phone/music/DSH/sample.mp3')
+  assert.deepEqual(await exec.vfs.readBytes(out.display.path), bytes)
+  assert.equal(downloadPath(exec.vfs, exec.cwd, 'https://example.com/a.mp4'), '/phone/videos/DSH/a.mp4')
+  assert.equal(downloadPath(exec.vfs, exec.cwd, 'https://example.com/a.pdf'), '/phone/downloads/a.pdf')
+  const conflict = await runToolCall(tool, { name: 'download_file', input: { url: 'https://example.com/sample.mp3' } }, exec)
+  assert.equal(conflict.code, 'EEXIST')
+  const denied = await runToolCall(tool, { name: 'download_file', input: { url: 'https://example.com/sample.mp3', file_path: '/phone/music/existing.mp3' } }, exec)
+  assert.equal(denied.code, 'SANDBOX_DENIED')
+  assert.equal(await exec.vfs.stat('/phone/music/existing.mp3'), null)
+  const htmlTool = createDownloadTool({ net: { request: async () => ({ status: 200, headers: { 'content-type': 'text/html' }, bytes }) } })
+  const bad = await runToolCall(htmlTool, { name: 'download_file', input: { url: 'https://example.com/bad.mp3' } }, exec)
+  assert.equal(bad.code, 'DOWNLOAD_HTML')
+  assert.equal(await exec.vfs.stat('/phone/music/DSH/bad.mp3'), null)
+})
+
+test('native download dispatch validates response and checks saved length', async () => {
+  const { createDownloadTool } = await import('../src/core/tools/download-tool.js')
+  const exec = fsExec()
+  const bytes = Uint8Array.from([0, 1, 254, 255])
+  const tool = createDownloadTool({ net: { download: (opts, fn) => fn(opts) }, downloadFile: async (path, opts, overwrite, verify) => {
+    verify(200, {'content-type': 'application/octet-stream'}, bytes.length)
+    await exec.vfs.writeBytes(path, bytes)
+    return { size: bytes.length, devicePath: 'C:\\Data\\file.bin' }
+  } })
+  const out = await runToolCall(tool, { name: 'download_file', input: { url: 'https://example.com/file.bin' } }, exec)
+  assert.equal(out.display.size, bytes.length)
+  assert.equal(out.display.devicePath, 'C:\\Data\\file.bin')
+})
+
+// ---------------------------------------------------------------- life cycle: suspension, restarts, memory
+
+const memoryPlatform = (vfs, http) => ({ kind: 'test', hint: 'w10m', vfs, http, images: {}, credentials: (() => { const m = { deepseek: 'k' }; return { async get(id) { return m[id] }, async set(id, v) { m[id] = v }, async remove(id) { delete m[id] }, async list() { return Object.keys(m) } } })() })
+function memoryVfs() {
+  const vfs = new Vfs()
+  vfs.mount('/app', new MemoryBackend(), { hidden: true })
+  vfs.mount('/workspaces', new MemoryBackend())
+  vfs.mount('/tmp', new MemoryBackend())
+  return vfs
+}
+const sse = (type, d) => `event: ${type}\ndata: ${JSON.stringify(Object.assign({ type }, d))}\n\n`
+const textStream = parts => [sse('message_start', { message: { id: 'm', usage: { input_tokens: 5, output_tokens: 0 } } }), sse('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+  ...parts.map(x => sse('content_block_delta', { index: 0, delta: { type: 'text_delta', text: x } })), sse('content_block_stop', { index: 0 }), sse('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } }), sse('message_stop', {})].join('')
+/** Model endpoint whose replies come from `script(n, opts)`: a string to finish with, or null to hang after `partial`. */
+function modelHttp(script) {
+  const calls = []
+  return {
+    calls,
+    request(opts) {
+      if (!opts.onText) return Promise.resolve({ status: 404, headers: {}, text: '{}' })
+      const n = calls.push(opts)
+      const { partial, full } = script(n, opts)
+      return new Promise((resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'ABORTED' })))
+        setTimeout(() => { opts.onText(full || partial, 200); if (full) resolve({ status: 200, headers: {}, text: '' }) }, 5)
+      })
+    },
+  }
+}
+const until = async (cond, ms = 4000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error('timed out waiting for: ' + cond); await new Promise(r => setTimeout(r, 10)) } }
+const HALF = textStream(['one ']).split('event: content_block_stop')[0]
+const human = text => ({ content: [{ type: 'text', text }], source: { kind: 'human' } })
+const lastText = a => textOfBlocks(a.session.last('assistant/message').data.content)
+
+test('a request cut by a suspension is asked again at once and costs no retry', async () => {
+  const http = modelHttp((n, o) => (/title/i.test(JSON.parse(o.body).system || '') ? { full: textStream(['t']) } : http.calls.length < 2 ? { partial: HALF } : { full: textStream(['one two']) }))
+  const rt = new Runtime(memoryPlatform(memoryVfs(), http))
+  await rt.init()
+  rt.settings.update({ models: { retry: { mode: 'off' } } })
+  const a = await rt.newSession({ title: 'x' })
+  a.prompt(human('go'), 'queue')
+  await until(() => a.live && a.live.blocks.length)
+  assert.equal(rt.net.interrupt(Date.now()), 1)
+  await until(() => !a.running)
+  assert.equal(a.session.last('turn/end').data.reason, 'completed')
+  assert.equal(lastText(a), 'one two')
+  assert.equal(a.session.last('llm/retry').data.code, 'SUSPENDED')
+  rt.schedule.stop()
+})
+
+test('a task waits for the network as long as it is gone, but not for a wrong address', async () => {
+  let offline = false, tried = 0, changed = null
+  const notSent = () => Promise.reject(Object.assign(new Error('cannot connect'), { code: 'TRANSPORT', notSent: true }))
+  let cut = false
+  const inner = modelHttp((n, o) => (/title/i.test(JSON.parse(o.body).system || '') ? { full: textStream(['t']) } : cut ? (cut = false, offline = true, { full: HALF }) : { full: textStream(['done']) }))
+  const http = { request: (o) => { if (!offline) return inner.request(o); if (o.onText) tried++; return notSent() } }
+  const rt = new Runtime(Object.assign(memoryPlatform(memoryVfs(), http), { onNetworkChange(fn) { changed = fn } }))
+  await rt.init()
+  rt.settings.update({ models: { retry: { mode: 'default', maxRetries: 1, initialDelayMs: 5, maxDelayMs: 5 } } })
+  // nothing has answered yet: the address may be wrong, so this fails after the usual retries
+  offline = true
+  const a = await rt.newSession({ title: 'x' })
+  a.prompt(human('go'), 'queue')
+  await until(() => a.session.last('turn/end') && !a.running)
+  assert.equal(a.session.last('turn/end').data.reason, 'error')
+  assert.equal(tried, 2)
+  // it answers once, then the network goes away in the middle of the work
+  offline = false
+  a.prompt(human('again'), 'queue')
+  await until(() => a.session.last('turn/end').data.reason === 'completed' && !a.running)
+  offline = true; tried = 0
+  a.prompt(human('more'), 'queue')
+  await until(() => tried === 1)
+  for (let i = 2; i < 6; i++) { changed(); await until(() => tried === i) } // more often than maxRetries
+  const told = () => a.session.events.filter(e => e.type === 'llm/retry' && e.data.code === 'OFFLINE').length
+  assert.equal(a.running, true)
+  assert.equal(told(), 1) // however long it takes, the log says it once
+  offline = false; changed()
+  await until(() => !a.running)
+  assert.equal(a.session.last('turn/end').data.reason, 'completed')
+  // the connection ends in the middle of a reply, which looks like the reply's end, and stays away
+  cut = true; tried = 0
+  a.prompt(human('cut me'), 'queue')
+  await until(() => tried === 1)
+  offline = false; changed()
+  await until(() => !a.running)
+  assert.equal(a.session.last('turn/end').data.reason, 'completed')
+  assert.equal(lastText(a), 'done')
+  // the user can stop a task that waits
+  offline = true; tried = 0
+  a.prompt(human('stop me'), 'queue')
+  await until(() => tried === 1)
+  a.cancel()
+  await until(() => !a.running)
+  assert.equal(a.session.last('turn/end').data.reason, 'aborted')
+  rt.schedule.stop()
+})
+
+test('a task the system killed is picked up after a restart, but not for ever', async () => {
+  const vfs = memoryVfs()
+  let rt = new Runtime(memoryPlatform(vfs, modelHttp(() => ({ partial: HALF }))))
+  await rt.init()
+  const a = await rt.newSession({ title: 'x' })
+  a.prompt(human('go'), 'queue')
+  await until(() => a.live && a.live.blocks.length)
+  await rt.suspend() // then the process is gone
+  rt.schedule.stop()
+  // two more starts that die the same way, then one that works
+  for (let i = 1; i <= 2; i++) {
+    rt = new Runtime(memoryPlatform(vfs, modelHttp(() => ({ partial: HALF }))))
+    await rt.init()
+    const [r] = await rt.resumeInterrupted()
+    assert.equal(r.resumed, true)
+    assert.equal(r.agent.meta.autoResumes, i)
+    await until(() => r.agent.live && r.agent.live.blocks.length)
+    await rt.suspend()
+    rt.schedule.stop()
+  }
+  const http = modelHttp(() => ({ full: textStream(['done']) }))
+  rt = new Runtime(memoryPlatform(vfs, http))
+  await rt.init()
+  const [r] = await rt.resumeInterrupted()
+  assert.equal(r.resumed, true)
+  await until(() => !r.agent.running)
+  assert.equal(lastText(r.agent), 'done')
+  assert.equal(r.agent.meta.autoResumes, 0)
+  // what had been written before the first kill is part of the conversation the model sees
+  const sent = JSON.stringify(JSON.parse(http.calls[0].body).messages)
+  assert.match(sent, /one /)
+  assert.match(sent, /Continue that task/)
+  rt.schedule.stop()
+
+  // switched off, or killed three times in a row: only offered
+  for (const [autoResume, autoResumes] of [[false, 0], [true, 3]]) {
+    rt.settings.update({ general: { autoResume } })
+    const meta = rt.sessions.list()[0]
+    rt.sessions.updateMeta(meta.id, { status: 'running', autoResumes })
+    r.agent.session.append('turn/start', { turn: r.agent.session.turnCount() + 1 })
+    await rt.flush()
+    const next = new Runtime(memoryPlatform(vfs, modelHttp(() => ({ partial: HALF }))))
+    await next.init()
+    const [o] = await next.resumeInterrupted()
+    assert.equal(o.resumed, false)
+    assert.equal(o.agent.running, false)
+    next.schedule.stop()
+  }
+})
+
+test('trim drops idle sessions from memory without losing anything', async () => {
+  const vfs = memoryVfs()
+  const http = modelHttp((n, o) => (/HANG/.test(o.body) ? { partial: HALF } : { full: textStream(['answer']) }))
+  const rt = new Runtime(memoryPlatform(vfs, http))
+  await rt.init()
+  const made = []
+  for (const text of ['a', 'b', 'c', 'HANG']) {
+    const a = await rt.newSession({ title: text })
+    a.prompt(human(text), 'queue')
+    if (text === 'HANG') await until(() => a.live && a.live.blocks.length)
+    else await until(() => !a.running && a.session.last('turn/end'))
+    made.push(a)
+  }
+  const count = made[0].session.events.length
+  rt.activeSessionId = made[1].session.id
+  await rt.trim(0)
+  // the open one and the running one stay
+  assert.deepEqual(Object.keys(rt.agents).sort(), [made[1].session.id, made[3].session.id].sort())
+  const again = await rt.agentFor(made[0].session.id)
+  assert.equal(again.session.events.length, count)
+  assert.equal(lastText(again), 'answer')
+  assert.deepEqual(await rt.sessions.search('ANSWER', made.slice(0, 3).map(a => a.session.id)), made.slice(0, 3).map(a => a.session.id))
+  made[3].cancel('user')
+  await until(() => !made[3].running)
+  rt.schedule.stop()
+})
+
+test('incremental surface and timeline equal a full rebuild', () => {
+  const s = new Session({ id: 's' }, [])
+  const tl = createTimeline()
+  const steps = [
+    ['turn/start', { turn: 1 }], ['user/message', human('hi')],
+    ['assistant/message', { content: [{ type: 'text', text: 'a' }, { type: 'tool-call', id: 'c1', name: 'read', arguments: '{}' }] }],
+    ['tool/result', { callId: 'c1', name: 'read', content: [{ type: 'text', text: 'long' }] }],
+    ['assistant/message', { content: [{ type: 'text', text: 'b' }] }], ['turn/end', { turn: 1, reason: 'completed' }],
+    ['tool/result', { callId: 'c1', name: 'read', content: [{ type: 'text', text: 'cut' }] }, { replace: { startSeq: 4, endSeq: 4 } }],
+    ['turn/start', { turn: 2 }], ['user/message', { content: [{ type: 'text', text: 'summary' }], source: { kind: 'compaction' } }, { replace: { startSeq: 2, endSeq: 5 } }], ['turn/end', { turn: 2, reason: 'interrupted' }],
+  ]
+  for (const [type, data, extra] of steps) {
+    const before = s.surface()
+    const copy = before.slice()
+    s.append(type, data, extra)
+    assert.deepEqual(s.surface().map(e => e.seq), new Session({ id: 's' }, s.events.slice()).surface().map(e => e.seq))
+    assert.deepEqual(before, copy) // an array handed out earlier never changes
+    assert.deepEqual(tl.update(s.events).map(x => x.kind + x.parts?.length + x.status), buildTimeline(s.events).map(x => x.kind + x.parts?.length + x.status))
+  }
+  const turn = tl.items[0], rev = turn.rev
+  s.append('turn/start', { turn: 3 })
+  tl.update(s.events)
+  assert.equal(turn.rev, rev) // a finished turn is not drawn again because another one started
+})
+
+test('streamed markdown pieces parse to the same blocks as the whole text', () => {
+  const doc = '# T\n\nintro *a*\nb\n\n- x\n- y\n\n  more y\n\n1. one\n2. two\n\n```js\nif (a) {\n\nb()\n}\n```\n\n> q1\n> q2\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n~~~\n```\n\nstill code\n~~~\nend\n\n---\n\nlast'
+  let prev = null
+  for (let n = 0; n <= doc.length; n++) {
+    const part = doc.slice(0, n)
+    prev = splitChunks(part, prev)
+    assert.equal(prev.chunks.join(''), part)
+    assert.deepEqual(prev.chunks.flatMap(c => parseBlocks(c)).map(({ open, ...b }) => b), parseBlocks(part).map(({ open, ...b }) => b), JSON.stringify(part.slice(-30)))
+  }
+  assert.ok(prev.chunks.length > 8)
+  assert.equal(splitChunks('other', prev).chunks.join(''), 'other')
+})
+
+test('plain text for the clipboard', () => {
+  assert.equal(plainText('## H\n\n**b** and `c` [t](https://x.y/z)\n\n- a\n  - n\n- [x] d\n\n3. p\n4. q\n\n| h | k |\n|---|---|\n| **1** | 2 |\n\n```js\n*x*\n```'),
+    'H\n\nb and c t (https://x.y/z)\n\n• a\n   • n\n[x] d\n\n3. p\n4. q\n\nh\tk\n1\t2\n\n*x*')
+})
+
+test('UTF-8 split between network chunks', () => {
+  const text = 'a中文😀é\u20ac end'
+  const bytes = utf8Encode(text)
+  for (const size of [1, 2, 3, 5, 100]) {
+    const s = createUtf8Stream()
+    let out = ''
+    for (let i = 0; i < bytes.length; i += size) out += s.push(bytes.subarray(i, i + size))
+    assert.equal(out + s.end(), text)
+  }
+})
+
+test('page and drafts are restored only where that makes sense', () => {
+  const stack = [{ page: 'home', params: {} }, { page: 'chat', params: { sessionId: 's1' } }, { page: 'text', params: { text: 'big' } }, { page: 'settings', params: {} }]
+  const snap = uiSnapshot(stack, { s1: 'draft', s2: '  ' })
+  assert.deepEqual(snap, { pages: [{ page: 'chat', params: { sessionId: 's1' } }], drafts: { s1: 'draft' } })
+  const saved = Object.assign({ at: 1000 }, snap)
+  assert.equal(restorablePages(saved, 3, () => true, 2000).length, 1)
+  assert.equal(restorablePages(saved, 4, () => true, 2000).length, 0) // the user closed the app
+  assert.equal(restorablePages(saved, 3, () => false, 2000).length, 0) // the session is gone
+  assert.equal(restorablePages(saved, 3, () => true, 1000 + 13 * 3600e3).length, 0)
 })

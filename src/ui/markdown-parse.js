@@ -110,6 +110,60 @@ export function parseBlocks(src) {
   return blocks
 }
 
+/**
+ * Cut a text into pieces that parse on their own, at blank lines outside code
+ * fences. While a reply streams in, only its last piece changes, so everything
+ * above it needs no further parsing or drawing. `prev` is the result for a
+ * shorter version of the same text.
+ */
+export function splitChunks(text, prev) {
+  const src = String(text || '')
+  let chunks = [], from = 0
+  if (prev && prev.end && src.length >= prev.end && src.slice(0, prev.end) === prev.head) { chunks = prev.chunks.slice(0, -1); from = prev.end }
+  let start = from, i = from, fence = null, blank = false
+  while (i < src.length) {
+    let e = src.indexOf('\n', i)
+    if (e < 0) e = src.length
+    const line = src.slice(i, e)
+    const trimmed = line.trim()
+    if (fence) {
+      if (trimmed.indexOf(fence) === 0 && trimmed.replace(/[`~]/g, '') === '') fence = null
+      blank = false
+    } else if (!trimmed) blank = true
+    else {
+      if (blank && i > start && !/^\s/.test(line)) { chunks.push(src.slice(start, i)); start = i }
+      blank = false
+      const m = FENCE.exec(line)
+      if (m) fence = m[1].charAt(0) === '`' ? '```' : '~~~'
+    }
+    i = e + 1
+  }
+  chunks.push(src.slice(start))
+  return { chunks, end: start, head: src.slice(0, start) }
+}
+
+/** Readable text of a Markdown source, for pasting where Markdown is not rendered. */
+export function plainText(src) {
+  const inline = nodes => nodes.map(n => (n.t === 'text' || n.t === 'code' ? n.v : n.t === 'br' ? '\n' : n.t === 'img' ? n.alt : n.t === 'link' ? linkText(n) : inline(n.children))).join('')
+  const linkText = (n) => { const s = inline(n.children); return /^https?:/i.test(n.href) && n.href !== s ? s + ' (' + n.href + ')' : s }
+  const pad = (s, by) => s.split('\n').map((l, k) => (k && l ? by + l : l)).join('\n')
+  const blocks = list => list.map((b) => {
+    switch (b.type) {
+      case 'heading': case 'para': return inline(parseInline(b.text))
+      case 'hr': return '———'
+      case 'quote': return blocks(b.children).split('\n').map(l => '> ' + l).join('\n')
+      case 'code': return b.text
+      case 'table': return [b.head].concat(b.rows).map(r => b.head.map((_, k) => inline(parseInline(r[k] || ''))).join('\t')).join('\n')
+      case 'list': return b.items.map((it, k) => {
+        const mark = it.task !== null ? (it.task ? '[x] ' : '[ ] ') : b.ordered ? ((b.start || 1) + k) + '. ' : '• '
+        return mark + pad(blocks(it.children).replace(/\n\n/g, '\n'), '   ')
+      }).join('\n')
+      default: return ''
+    }
+  }).join('\n\n')
+  return blocks(parseBlocks(src))
+}
+
 // ---------------------------------------------------------------- inline
 
 const URL_RE = /^(https?:\/\/[^\s<>()[\]]*[^\s<>()[\].,;:!?'"）】》」』，。；：！？])/

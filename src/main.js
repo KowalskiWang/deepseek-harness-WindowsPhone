@@ -5,7 +5,9 @@ import { h, render } from 'preact'
 import { Runtime } from './core/runtime.js'
 import { ui, back, toast, navigate } from './ui/store.js'
 import { readSelfTestRequest, startSelfTest } from './selftest/runner.js'
+import { runMediaSmoke } from './selftest/media-smoke.js'
 import { installPhoneIntegration, launchTarget } from './ui/phone.js'
+import { installLifecycle } from './ui/lifecycle.js'
 import { App, applyTheme, onboarding } from './ui/app.jsx'
 import { setLanguage } from './ui/i18n.js'
 
@@ -29,10 +31,13 @@ function writeBootLog() {
       .then(function (file) { return S.FileIO.writeTextAsync(file, text) })
   }).then(null, function () { /* diagnostics only */ })
 }
+let bootTimer = null
+/** Written once at the end of a normal start; a start that hangs or fails leaves what it reached. */
 function bootNote(name, extra) {
   bootLog.stages.push(name + ' +' + (Date.now() - bootT0) + 'ms')
   if (extra) for (const k in extra) bootLog[k] = extra[k]
-  writeBootLog()
+  if (bootTimer) clearTimeout(bootTimer)
+  bootTimer = setTimeout(writeBootLog, name === 'running' ? 0 : 2500)
 }
 
 function isWinrt() {
@@ -80,10 +85,13 @@ function fatal(e) {
 // A launch from a toast carries arguments; the first activation can arrive
 // before the platform is up, so it is caught here and handled after boot.
 let earlyLaunch = null
+let previousState // ApplicationExecutionState before this start: how the last run ended
 try {
   if (isWinrt()) {
     Windows.UI.WebUI.WebUIApplication.addEventListener('activated', function (e) {
-      if (!ui.rt && e.kind === Windows.ApplicationModel.Activation.ActivationKind.launch && e.arguments) earlyLaunch = e.arguments
+      if (previousState === undefined) previousState = Number(e.previousExecutionState)
+      const K = Windows.ApplicationModel.Activation.ActivationKind
+      if (!ui.rt) earlyLaunch = (e.kind === K.launch && e.arguments) || (K.toastNotification !== undefined && e.kind === K.toastNotification && e.argument) || earlyLaunch
     })
   }
 } catch (e) { /* not the app */ }
@@ -152,18 +160,25 @@ async function boot() {
   stage = 'render'
   setLanguage(rt.settings.get().general.language)
   applyTheme()
+  const life = installLifecycle(rt, platform)
+  try { await life.restore(previousState) } catch (e) { report('restore', e) }
   const splash = document.getElementById('splash')
   if (splash && splash.parentNode) splash.parentNode.removeChild(splash)
   render(h(App, null), document.getElementById('app'))
   platform.onBack(() => back())
-  platform.onSuspend(() => rt.flush())
   // The on-screen keyboard: shrink the app so the composer sits above it.
   if (platform.onKeyboard) {
-    platform.onKeyboard(function (h) {
+    let occlusion = 0
+    let fullHeight = document.documentElement.clientHeight
+    const fit = () => {
+      const height = document.documentElement.clientHeight
+      if (!occlusion) fullHeight = height
       const el = document.getElementById('app')
-      if (el) el.style.bottom = h ? h + 'px' : ''
-      ui.emit('keyboard', h)
-    })
+      if (el) el.style.bottom = occlusion ? Math.max(0, occlusion - Math.max(0, fullHeight - height)) + 'px' : ''
+      ui.emit('keyboard', occlusion)
+    }
+    platform.onKeyboard(function (h) { occlusion = h || 0; fit() })
+    window.addEventListener('resize', fit)
   }
   installPhoneIntegration(rt, platform)
   if (platform.onLaunch) platform.onLaunch(openLaunch)
@@ -178,8 +193,14 @@ async function boot() {
   if (selfTest) {
     navigate('selftest')
     startSelfTest(rt, selfTest).promise.then(() => onboarding().catch(e => report('onboarding', e)))
+  } else if (typeof __DSH_MEDIA_SMOKE__ !== 'undefined' && __DSH_MEDIA_SMOKE__ && platform.kind === 'winrt') {
+    runMediaSmoke(rt, BUILD).catch(e => report('media-smoke', e)).then(() => onboarding().catch(e => report('onboarding', e)))
   } else setTimeout(() => onboarding().catch(e => report('onboarding', e)), 200)
-  if (earlyLaunch && !selfTest) openLaunch(earlyLaunch)
+  if (!selfTest) {
+    if (earlyLaunch) openLaunch(earlyLaunch)
+    // after the first frames, so the page is usable while old sessions load
+    setTimeout(() => life.resumeTasks().catch(e => report('resume', e)), 1200)
+  }
   stage = 'running'
   booted = true
   bootNote('running')

@@ -1,5 +1,5 @@
 import { h } from 'preact'
-import { useState, useEffect, useRef } from 'preact/hooks'
+import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'preact/hooks'
 import { Icon } from '../icons.jsx'
 import { t } from '../i18n.js'
 import { ui, navigate, menu, prompt, toast, dialog, useRuntime } from '../store.js'
@@ -27,62 +27,19 @@ async function exportLog(agent, jsonl) {
   toast(t('exportDone', { path }))
 }
 
-export function ChatPage({ params }) {
+function chatHandlers(agent, stick, setLimit) {
   const rt = ui.rt
-  const [agent, setAgent] = useState(() => rt.getAgent(params.sessionId) || null)
-  const [limit, setLimit] = useState(15)
-  const [atBottom, setAtBottom] = useState(true)
-  const scrollRef = useRef(null)
-  const stick = useRef(true)
-
-  useEffect(() => {
-    let alive = true
-    if (!agent) rt.agentFor(params.sessionId).then(a => { if (alive) setAgent(a) })
-    return () => { alive = false }
-  }, [params.sessionId])
-
-  useEffect(() => {
-    if (!agent) return undefined
-    rt.activeSessionId = agent.session.id
-    if (agent.meta.unread) rt.sessions.updateMeta(agent.session.id, { unread: false })
-    const off = ui.on('export', (e) => { if (e.agent === agent) exportLog(agent, e.jsonl).catch(err => toast(err.message, { kind: 'error' })) })
-    return () => { off(); if (rt.activeSessionId === agent.session.id) rt.activeSessionId = null }
-  }, [agent])
-
-  useRuntime(['agent', 'sessions', 'settings'], (ev, a) => ev !== 'agent' || a === agent, 120)
-
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
-  })
-
-  // The keyboard shrinks the page: keep the latest message in view.
-  useEffect(() => ui.on('keyboard', () => {
-    setTimeout(() => { const el = scrollRef.current; if (el && stick.current) el.scrollTop = el.scrollHeight }, 60)
-  }), [])
-
-  if (!agent) return <Page title="…"><div className="center pad"><Spinner size={24} /></div></Page>
-
-  const meta = agent.meta
-  const settings = rt.settings.get().general
-  const ws = rt.workspaces.get(meta.workspaceId)
-  const onScroll = () => {
-    const el = scrollRef.current
-    if (!el) return
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-    stick.current = near
-    if (near !== atBottom) setAtBottom(near)
-  }
-
-  const handlers = {
+  return {
+    draftId: agent.session.id,
     onLink: url => openLink(agent, url),
     copy: text => copyText(text),
     openFile: path => navigate('preview', { path }),
     openSession: id => navigate('chat', { sessionId: id }),
     openText: (title, text) => navigate('text', { title, text }),
     viewImage: im => navigate('image', { src: `data:${im.mime};base64,${im.data}` }),
-    loadEarlier: () => { stick.current = false; setLimit(limit + 15) },
+    loadEarlier: () => { stick.current = false; setLimit(n => n + 12) },
     continueGen: () => rt.continueGeneration(agent),
+    resumeTurn: () => { stick.current = true; agent.resumeInterrupted(false) },
     feedback: async (turn, rating) => {
       const r = await dialog('feedback', { rating })
       if (!r) return
@@ -98,6 +55,65 @@ export function ChatPage({ params }) {
       const lines = [`${t('turnUsage')}: ${u.provider}/${u.model}`, `${t('inputTokens')}: ${u.input}`, `${t('cachedTokens')}: ${u.cacheRead}`, `cache write: ${u.cacheWrite}`, `${t('outputTokens')}: ${u.output} (${t('reasoningTokens')} ${u.reasoning})`, `${t('requests')}: ${u.requests}`]
       navigate('text', { title: t('turnUsage'), text: lines.join('\n\n') })
     },
+  }
+}
+
+export function ChatPage({ params }) {
+  const rt = ui.rt
+  const [agent, setAgent] = useState(() => rt.getAgent(params.sessionId) || null)
+  const [limit, setLimit] = useState(8)
+  const [atBottom, setAtBottom] = useState(true)
+  const scrollRef = useRef(null)
+  const stick = useRef(true)
+  const lastTop = useRef(0)
+
+  useEffect(() => {
+    let alive = true
+    if (!agent) rt.agentFor(params.sessionId).then(a => { if (alive) setAgent(a) })
+    return () => { alive = false }
+  }, [params.sessionId])
+
+  useEffect(() => {
+    if (!agent) return undefined
+    rt.activeSessionId = agent.session.id
+    if (agent.meta.unread) rt.sessions.updateMeta(agent.session.id, { unread: false })
+    const off = ui.on('export', (e) => { if (e.agent === agent) exportLog(agent, e.jsonl).catch(err => toast(err.message, { kind: 'error' })) })
+    return () => { off(); if (rt.activeSessionId === agent.session.id) rt.activeSessionId = null }
+  }, [agent])
+
+  useRuntime(['agent', 'sessions', 'settings'], (ev, a) => ev !== 'agent' || a === agent, 160)
+
+  // Before the page is painted, so new text and the jump to it are one frame.
+  const toEnd = () => { const el = scrollRef.current; if (el && stick.current) { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop } }
+  useLayoutEffect(toEnd)
+
+  // The keyboard shrinks the page: keep the latest message in view.
+  useEffect(() => ui.on('keyboard', () => {
+    setTimeout(toEnd, 60)
+  }), [])
+
+  // The same object for as long as the page shows this session: finished turns keep it.
+  const handlers = useMemo(() => agent && chatHandlers(agent, stick, setLimit), [agent])
+
+  const pendingId = agent && agent.pending && agent.pending.id
+  useEffect(() => { if (pendingId && ui.platform.hideKeyboard) ui.platform.hideKeyboard() }, [pendingId])
+
+  if (!agent) return <Page title="…"><div className="center pad"><Spinner size={24} /></div></Page>
+
+  const meta = agent.meta
+  const settings = rt.settings.get().general
+  const ws = rt.workspaces.get(meta.workspaceId)
+  const onScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    // Text may have arrived between the scrolling and this event, so being far from
+    // the end does not mean the user left it: only moving up does.
+    const left = el.scrollHeight - el.scrollTop - el.clientHeight
+    const up = el.scrollTop < lastTop.current - 4
+    lastTop.current = el.scrollTop
+    const near = up ? left < 24 : left < 80 || stick.current
+    stick.current = near
+    if (near !== atBottom) setAtBottom(near)
   }
 
   const openModel = async () => {
@@ -137,7 +153,7 @@ export function ChatPage({ params }) {
 
   return (
     <Page
-      className="chat"
+      className={'chat' + (pending ? ' awaiting-interaction' : '')}
       header={<div className="page-title tappable" onClick={sessionMenu}>{meta.title || (meta.blank ? t('newSession') : t('untitled'))}</div>}
       subtitle={subtitle}
       scrollRef={scrollRef}
@@ -148,17 +164,21 @@ export function ChatPage({ params }) {
         </button>,
         <button key="m" className="icon-btn" onClick={sessionMenu} aria-label={t('moreActions')}><Icon name="more" size={22} /></button>,
       ]}
-      appBar={
+      appBar={pending ? (
+        <div className="interaction-pane" key={pending.id}>
+          {pending.kind === 'approval' ? <ApprovalCard agent={agent} />
+            : pending.kind === 'question' ? <QuestionCard agent={agent} />
+            : <PlanCard agent={agent} onViewPlan={plan => navigate('text', { title: t('plan'), text: plan })} />}
+        </div>
+      ) : (
         <div className="chat-footer">
-          {!atBottom ? <button className="to-bottom" onClick={() => { stick.current = true; const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; setAtBottom(true) }}><Icon name="chevronDown" size={16} />{t('backToBottom')}</button> : null}
+          {!atBottom ? <button className="to-bottom" onClick={() => { stick.current = true; toEnd(); setAtBottom(true) }}><Icon name="chevronDown" size={16} />{t('backToBottom')}</button> : null}
           <TodoDock agent={agent} />
           <GoalDock agent={agent} />
           <QueueDock agent={agent} />
-          {pending && pending.kind === 'approval' ? <ApprovalCard agent={agent} />
-            : pending && pending.kind === 'question' ? <QuestionCard key={pending.id} agent={agent} />
-              : pending && pending.kind === 'plan' ? <PlanCard key={pending.id} agent={agent} onViewPlan={plan => navigate('text', { title: t('plan'), text: plan })} />
-                : <Composer agent={agent} onOpenModel={openModel} />}
+          <Composer agent={agent} onOpenModel={openModel} />
         </div>
+      )
       }
     >
       {empty ? (
@@ -170,7 +190,7 @@ export function ChatPage({ params }) {
           <div className="muted small">{agent.cwd()}</div>
         </div>
       ) : (
-        <Transcript agent={agent} handlers={handlers} settings={settings} limit={limit} />
+        <Transcript agent={agent} handlers={handlers} settings={settings} limit={limit} follow={atBottom} />
       )}
     </Page>
   )

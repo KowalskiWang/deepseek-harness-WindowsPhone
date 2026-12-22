@@ -29,7 +29,7 @@ node gateway/server.mjs --key-file api.txt
 启动后终端会打印：
 
 ```
-DSH gateway 0.2.3
+DSH gateway 0.3.0
   open on the phone (same Wi-Fi):  http://192.168.1.100:8787/
   API key    : injected from api.txt (sk-xx…xxxx)
   access code: 123456
@@ -56,12 +56,13 @@ DSH gateway 0.2.3
 构建（已在 `dist/package/` 生成好）：
 
 ```bash
-sh scripts/package-appx.sh
+sh scripts/package-appx.sh                    # Windows 10 Mobile
+APPX_TARGET=wp81 sh scripts/package-appx.sh   # Windows Phone 8.1（文件名带 _wp81）
 ```
 
 产物：
 
-- `dist/package/DSHMobile_0.2.3.0_neutral.appx` — 已签名（`CN=DSH Mobile` 自签名证书，SHA‑256）
+- `dist/package/DSHMobile_0.3.0.0_neutral.appx` — 已签名（`CN=DSH Mobile` 自签名证书，SHA‑256）
 - `dist/package/DSHMobile.cer` — 签名证书（公钥）
 - 私钥在 `signing/`（不要分发；后续版本继续用它签名，才能覆盖安装）
 
@@ -75,7 +76,7 @@ WP8.1 **不支持**从浏览器或文件管理器安装自签名 APPX，必须�
 2. 运行 **Windows Phone Developer Registration (8.1)**，用 USB 连接手机并“注册”（开发者解锁）。微软的解锁服务已停止维护，若注册失败，只能借助社区工具（如 Windows Phone Internals）解锁，风险自负。
 3. 用 **Application Deployment 8.1** 图形工具，或命令行：
    ```bat
-   "C:\Program Files (x86)\Microsoft SDKs\Windows Phone\v8.1\Tools\AppDeploy\AppDeployCmd.exe" /installlaunch DSHMobile_0.2.3.0_neutral.appx /targetdevice:de
+   "C:\Program Files (x86)\Microsoft SDKs\Windows Phone\v8.1\Tools\AppDeploy\AppDeployCmd.exe" /installlaunch DSHMobile_0.3.0.0_neutral_wp81.appx /targetdevice:de
    ```
 4. 在应用里：设置 → 通用设置 → 网络网关，填 `http://<电脑IP>:8787` 和访问码，点“测试连接”。（WP8.1 上“HTTPS 走网关”默认自动开启。）
 
@@ -88,11 +89,15 @@ Windows 10 Mobile 可以通过“设备门户”（Windows Device Portal）用 W
 3. 电脑和手机连同一个 Wi‑Fi，在项目目录运行：
    ```bash
    npm run package:appx
-   node scripts/wdp.mjs 192.168.1.35 install dist/package/DSHMobile_0.2.3.0_neutral.appx
+   node scripts/wdp.mjs 192.168.1.35 install dist/package/DSHMobile_0.3.0.0_neutral.appx
    node scripts/wdp.mjs 192.168.1.35 launch
    ```
    `scripts/wdp.mjs` 是一个无依赖的设备门户命令行工具，还支持 `info`、`apps`、`stop`、`uninstall`，以及读写应用数据的 `ls` / `get` / `put` / `rm`。
 4. 在应用里：设置 → 模型，填 API Key 即可开始使用。网关可选，不需要配置。
+
+**升级**：直接安装新版本覆盖旧版本，不要先卸载。会话、技能、AGENTS.md、设置、工作区文件和 API Key 都在应用数据里，卸载才会删除它们。版本号必须比已安装的高；反复测试时用 `APPX_REVISION=<n>` 递增第四位。
+
+**后台运行**：有任务在跑时，应用向系统申请不限时的后台许可，切到别的应用或锁屏后任务都会继续，不用设置，也不播放声音。许可的种类很关键：Lumia 950（15254.603）上，一熄屏系统就收回“不限时”（`extendedExecutionUnconstrained`）这一种，并挂起应用；“后台音频”（`extendedExecutionBackgroundAudio`）这一种不会被收回，不播放任何东西也能拿到，所以应用用的是它。用电池实测：切到别的应用后锁屏 10 分钟，模拟任务和 Wi‑Fi 都没有中断。它只对自行安装的应用有效，而且只有应用在前台时才能申请到。手动关掉应用，任务就会停；内存严重不足时系统也可能关掉它，再次打开会从断点接着做。锁屏时跑任务会更耗电。网络断开时任务不会失败：应用一直等，大约每 30 秒试一次，恢复后接着做，随时可以手动停止；如果应用启动后还没连上过这个服务器（比如地址填错），仍是重试几次后报错。设置页会显示当前状态。被挂起、关闭、恢复的经过记在 `LocalState\app\lifecycle.json`，可以通过设备门户查看。
 
 也可以把 `DSHMobile.cer` 和 `.appx` 拷到手机上：先打开 `.cer` 安装证书，再在“文件资源管理器”中点 `.appx` 安装；或者在电脑浏览器打开设备门户地址 → Apps → 安装。
 
@@ -112,7 +117,7 @@ Windows 10 Mobile 可以通过“设备门户”（Windows Device Portal）用 W
 ```bash
 node gateway/server.mjs --key-file api.txt --selftest      # 记下访问码
 node scripts/device-test.mjs --device 192.168.1.35 \
-  --appx dist/package/DSHMobile_0.2.3.0_neutral.appx \
+  --appx dist/package/DSHMobile_0.3.0.0_neutral.appx \
   --report http://<电脑IP>:8787 --gateway-code <访问码> --key-file api.txt
 ```
 

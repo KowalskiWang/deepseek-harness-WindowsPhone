@@ -70,7 +70,13 @@ export function createXhrHttp() {
           try { xhr.setRequestHeader(k, headers[k]) } catch (e) { /* forbidden header */ }
         }
         xhr.onreadystatechange = () => {
-          if (xhr.readyState === 2) armIdle()
+          if (xhr.readyState === 2) {
+            armIdle()
+            if (opts.maxBytes && Number(xhr.getResponseHeader('Content-Length')) > opts.maxBytes) {
+              finish(makeError('DOWNLOAD_TOO_LARGE', 'File exceeds browser download limit'))
+              xhr.abort(); return
+            }
+          }
           if (xhr.readyState === 3) pump()
           if (xhr.readyState === 4) {
             if (xhr.status === 0) {
@@ -88,7 +94,14 @@ export function createXhrHttp() {
             finish(null, res)
           }
         }
-        xhr.onprogress = pump
+        xhr.onprogress = e => {
+          armIdle()
+          if (opts.maxBytes && (e.loaded > opts.maxBytes || (e.lengthComputable && e.total > opts.maxBytes))) {
+            finish(makeError('DOWNLOAD_TOO_LARGE', 'File exceeds browser download limit'))
+            xhr.abort(); return
+          }
+          pump()
+        }
         xhr.onerror = () => finish(makeError('TRANSPORT', 'network request failed'))
         if (opts.timeoutMs) {
           totalTimer = setTimeout(() => {

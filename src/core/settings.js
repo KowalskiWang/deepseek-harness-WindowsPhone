@@ -20,6 +20,8 @@ export const DEFAULT_SETTINGS = {
     onboarded: false,
     notifications: true,
     sendOnEnter: false,
+    autoResume: true, // pick up a task again after the system closed the app under it
+    keepAlive: false, // stay awake in the background even when no task is running
   },
   gateway: { url: '', code: '', route: 'auto' },
   models: {

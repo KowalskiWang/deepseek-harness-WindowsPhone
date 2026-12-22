@@ -5,7 +5,7 @@
 // result file the app keeps in its LocalState folder.
 //
 //   node scripts/device-test.mjs --device 192.168.1.35 \
-//        [--appx dist/package/DSHMobile_0.2.3.0_neutral.appx] \
+//        [--appx dist/package/DSHMobile_0.3.0.0_neutral.appx] \
 //        [--report http://<this computer>:8787] [--gateway-code 123456] \
 //        [--suites all|offline|env,storage,…] [--key-file api.txt] [--no-keep-key] \
 //        [--model deepseek-flash] [--route off|https] [--timeout 2400] [--keep-data]

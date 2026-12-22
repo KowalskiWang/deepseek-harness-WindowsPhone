@@ -54,12 +54,10 @@ export async function pickModel(rt, current, opts = {}) {
 
 export function TodoDock({ agent }) {
   const [open, setOpen] = useState(false)
-  let todos = null
-  for (let i = agent.session.events.length - 1; i >= 0; i--) {
-    const ev = agent.session.events[i]
-    if (ev.type === 'todo/write') { todos = ev.data.todos; break }
-    if (ev.type === 'turn/start' && !agent.running) break
-  }
+  const written = agent.session.last('todo/write')
+  const started = agent.session.last('turn/start')
+  // an old list is only worth showing while the task it belongs to runs on
+  const todos = written && (agent.running || !started || written.seq > started.seq) ? written.data.todos : null
   if (!todos || !todos.length) return null
   const done = todos.filter(x => x.status === 'completed').length
   const cur = todos.find(x => x.status === 'in_progress')
@@ -117,10 +115,12 @@ export function ApprovalCard({ agent }) {
   const p = agent.pending.payload
   const modeLabel = t(PERM_LABEL[p.mode] || 'perm_full')
   return (
-    <div className="card interact">
+    <div className="card interact interaction-card">
       <div className="interact-strip"><Icon name="shield" size={14} />{t('waitingForApproval')}</div>
+      <div className="interaction-content">
       <div className="interact-title">{p.justification ? t('approvalTitle', { mode: modeLabel, why: p.justification }) : `Tool ${p.toolName} requests privileged execution`}</div>
-      {p.detail ? <pre className="tool-pre">{clip(p.detail, 1200)}</pre> : null}
+      {p.detail ? <pre className="tool-pre">{p.detail}</pre> : null}
+      </div>
       <div className="interact-buttons">
         <Button onClick={() => agent.answer('approval', 'rejected')}>{t('reject')}</Button>
         <Button kind="primary" onClick={() => agent.answer('approval', 'allowed-once')}>{t('allowOnce')}</Button>
@@ -133,6 +133,9 @@ export function QuestionCard({ agent }) {
   const qs = agent.pending.payload.questions || []
   const [idx, setIdx] = useState(0)
   const [answers, setAnswers] = useState(() => qs.map(q => ({ id: q.id, selected: (q.options || []).filter(o => /\(Recommended\)|（推荐）/.test(o.label)).slice(0, 1).map(o => o.label), custom: '' })))
+  const contentRef = useRef(null)
+  useEffect(() => { if (contentRef.current) contentRef.current.scrollTop = 0 }, [idx])
+  const go = n => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); if (ui.platform.hideKeyboard) ui.platform.hideKeyboard(); setIdx(n) }
   const q = qs[idx]
   if (!q) return null
   const a = answers[idx]
@@ -143,8 +146,9 @@ export function QuestionCard({ agent }) {
   }
   const submit = () => agent.answer('question', { answers: answers.map(x => (x.custom ? { id: x.id, selected: x.selected, custom: x.custom } : { id: x.id, selected: x.selected })) })
   return (
-    <div className="card interact">
+    <div className="card interact interaction-card">
       <div className="interact-strip"><Icon name="question" size={14} />{t('waitingAnswer')} {qs.length > 1 ? `${idx + 1}/${qs.length}` : ''}</div>
+      <div className="interaction-content" ref={contentRef}>
       {q.header ? <div className="chip static">{q.header}</div> : null}
       <div className="interact-title">{q.question}</div>
       <div className="options">
@@ -156,10 +160,11 @@ export function QuestionCard({ agent }) {
         ))}
       </div>
       <input className="input" placeholder={t('typeAnswer')} value={a.custom} onInput={e => set({ custom: e.target.value })} />
+      </div>
       <div className="interact-buttons">
-        {idx > 0 ? <Button small onClick={() => setIdx(idx - 1)}>{t('prev')}</Button> : null}
-        <Button small onClick={() => { set({ selected: [], custom: '' }); if (idx < qs.length - 1) setIdx(idx + 1); else agent.answer('question', { answers: answers.map((x, i) => (i === idx ? { id: x.id, selected: [] } : x)) }) }}>{t('skip')}</Button>
-        {idx < qs.length - 1 ? <Button small kind="primary" onClick={() => setIdx(idx + 1)}>{t('next')}</Button> : <Button small kind="primary" onClick={submit}>{t('submit')}</Button>}
+        {idx > 0 ? <Button small onClick={() => go(idx - 1)}>{t('prev')}</Button> : null}
+        <Button small onClick={() => { set({ selected: [], custom: '' }); if (idx < qs.length - 1) go(idx + 1); else agent.answer('question', { answers: answers.map((x, i) => (i === idx ? { id: x.id, selected: [] } : x)) }) }}>{t('skip')}</Button>
+        {idx < qs.length - 1 ? <Button small kind="primary" onClick={() => go(idx + 1)}>{t('next')}</Button> : <Button small kind="primary" onClick={submit}>{t('submit')}</Button>}
       </div>
     </div>
   )
@@ -170,11 +175,13 @@ export function PlanCard({ agent, onViewPlan }) {
   const [feedback, setFeedback] = useState('')
   const [asking, setAsking] = useState(false)
   return (
-    <div className="card interact">
+    <div className="card interact interaction-card">
       <div className="interact-strip"><Icon name="plan" size={14} />{t('planReview')}</div>
+      <div className="interaction-content">
       <div className="plan-preview" onClick={() => onViewPlan(plan)}><Markdown text={clip(plan, 600)} /></div>
       <a href="#" className="md-link" onClick={(e) => { e.preventDefault(); onViewPlan(plan) }}>{t('viewFullPlan')}</a>
       {asking ? <textarea className="input textarea" rows={3} placeholder={t('planFeedback')} value={feedback} onInput={e => setFeedback(e.target.value)} /> : null}
+      </div>
       <div className="interact-buttons">
         {asking
           ? <Button onClick={() => agent.answer('plan', { decision: 'revise', feedback })}>{t('submit')}</Button>
@@ -217,6 +224,13 @@ export function Composer({ agent, onOpenModel }) {
     el.style.height = Math.min(el.scrollHeight, 150) + 'px'
   }
   useEffect(autosize, [text])
+  useEffect(() => { ui.emit('draft') }, [text])
+  // text put in from elsewhere: a quote, an earlier message
+  useEffect(() => ui.on('compose', (id) => {
+    if (id !== agent.session.id) return
+    setText(ui.drafts[id])
+    setTimeout(() => { const el = ref.current; if (el) { try { el.focus(); el.selectionStart = el.selectionEnd = el.value.length } catch (e) { /* detached */ } } }, 0)
+  }), [agent])
 
   const updateMenus = (value) => {
     const el = ref.current
@@ -290,6 +304,16 @@ export function Composer({ agent, onOpenModel }) {
     } catch (e) { toast(e.message, { kind: 'error' }) }
   }
 
+  const paste = async () => {
+    let clipText = null
+    try { clipText = await ui.platform.clipboard.paste() } catch (e) { /* reported below */ }
+    if (!clipText) { toast(t('clipboardEmpty'), { kind: 'warn' }); return }
+    const el = ref.current
+    const at = el && typeof el.selectionStart === 'number' ? el.selectionStart : text.length
+    const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : at
+    setText(text.slice(0, at) + clipText.replace(/\r\n?/g, '\n') + text.slice(end))
+  }
+
   const doSend = async (mode) => {
     if (!text.trim() && !images.length) return
     if (!route) { toast(t('modelSelectionMissing'), { kind: 'warn' }); onOpenModel(); return }
@@ -310,10 +334,10 @@ export function Composer({ agent, onOpenModel }) {
   const sendLong = useLongPress(() => { if (agent.running && text.trim()) doSend(settings.busySend === 'queue' ? 'steer' : 'queue') })
   // Sending from the keyboard: keep the input focused so the keyboard stays up.
   const hadFocus = useRef(false)
-  const sendPress = Object.assign({}, sendLong, {
+  const sendPress = Object.assign({}, sendLong.handlers, {
     onPointerDown: (e) => {
       hadFocus.current = document.activeElement === ref.current
-      sendLong.onPointerDown(e)
+      if (sendLong.handlers.onPointerDown) sendLong.handlers.onPointerDown(e)
     },
     onMouseDown: (e) => { if (document.activeElement === ref.current) e.preventDefault() },
   })
@@ -368,20 +392,22 @@ export function Composer({ agent, onOpenModel }) {
           <button className="icon-btn" aria-label={t('addFilesOrCommands')} onClick={async () => {
             const v = await menu(t('addFilesOrCommands'), [
               { label: t('attachImage'), icon: 'image', value: 'image', disabled: !supportsImages, hint: supportsImages ? '' : t('imageNotSupported') },
+              ui.platform.clipboard && ui.platform.clipboard.paste ? { label: t('paste'), icon: 'copy', value: 'paste' } : null,
               { label: '/ ' + t('sectionCommands'), icon: 'bolt', value: 'cmd' },
               { label: '@ ' + t('sectionFiles'), icon: 'file', value: 'at' },
               { label: t('cmd_goal'), icon: 'goal', value: 'goal' },
               { label: t('cmd_plan'), icon: 'plan', value: 'plan' },
             ])
             if (v === 'image') addImages()
+            else if (v === 'paste') paste()
             else if (v === 'cmd') { setText('/'); updateMenus('/') }
             else if (v === 'at') { const nv = text + (text && !/\s$/.test(text) ? ' @' : '@'); setText(nv); updateMenus(nv) }
             else if (v === 'goal') setText('/goal ')
             else if (v === 'plan') { agent.setPlanMode(true, 'user') }
           }}><Icon name="add" size={20} /></button>
-          <button className={'chip perm-' + perm} onClick={() => pickPermission(agent)}><Icon name="shield" size={13} />{t(PERM_LABEL[perm])}</button>
+          <button className={'chip perm-' + perm} onClick={() => pickPermission(agent)}><Icon name="shield" size={13} /><span className="chip-text">{t(PERM_LABEL[perm])}</span></button>
           {planMode ? <button className="chip chip-accent" onClick={() => agent.setPlanMode(false, 'user')}><Icon name="plan" size={13} />{t('plan')} ×</button> : null}
-          <button className="chip chip-model" onClick={onOpenModel}>{modelInfo ? clip(modelInfo.name || modelInfo.id, 22) : t('selectModel')}{sel && sel.effort && modelInfo && modelInfo.efforts && modelInfo.efforts.length ? ' · ' + effortLabel(sel.effort) : ''}</button>
+          <button className="chip chip-model" onClick={onOpenModel}><span className="chip-text">{modelInfo ? (modelInfo.name || modelInfo.id).replace(/^DeepSeek-/, '') : t('selectModel')}</span>{sel && sel.effort && modelInfo && modelInfo.efforts && modelInfo.efforts.length ? <span className="chip-tail">{' · ' + effortLabel(sel.effort)}</span> : null}</button>
           <span className="flex1" />
           {running && empty
             ? <button className="send-btn stop" onClick={() => agent.cancel('user')} aria-label={t('stop')}><Icon name="stop" size={18} /></button>

@@ -447,9 +447,20 @@ export class SelfTest extends Emitter {
     await this.check('background execution', async () => {
       if (!p.keepRunning) return { skip: 'not available' }
       const granted = await p.keepRunning(true, 'selftest-check')
+      const kind = p.keepState && p.keepState().kind
       await p.keepRunning(false, 'selftest-check')
-      return { granted, screenOn: !!(p.keepScreenOn && p.keepScreenOn(true)) }
+      if (/MSAppHost\/3/.test(navigator.userAgent)) assert(kind === 'backgroundAudio', 'only a limited background session: ' + kind)
+      return { granted, kind, screenOn: !!(p.keepScreenOn && p.keepScreenOn(true)) }
     })
+    await this.check('clipboard', async () => {
+      if (!p.clipboard || !p.clipboard.paste) return { skip: 'not available' }
+      const text = 'DSH 复制 ✓\n第二行 ' + this.id
+      await p.clipboard.copy(text)
+      const got = String(await p.clipboard.paste() || '').replace(/\r\n/g, '\n')
+      assert(got === text, 'read back ' + JSON.stringify(got))
+      return { chars: got.length }
+    })
+    await this.check('memory', () => (p.memory && p.memory()) || { skip: 'not available' })
     await this.check('keyboard (InputPane)', () => {
       const pane = Windows.UI.ViewManagement.InputPane.getForCurrentView()
       return { available: !!pane, keyboardOpen: !!(pane.occludedRect && pane.occludedRect.height) }

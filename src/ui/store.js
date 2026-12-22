@@ -47,7 +47,7 @@ export function back() {
 
 export function openOverlay(type, props) {
   return new Promise((resolve) => {
-    const o = { type, props: props || {}, resolve, key: ++keySeq, dismissable: !(props && props.dismissable === false) }
+    const o = { type, props: props || {}, resolve, key: ++keySeq, openedAt: Date.now(), dismissable: !(props && props.dismissable === false) }
     ui.overlays.push(o)
     changed()
   })
@@ -81,7 +81,11 @@ export function useUi() {
   useEffect(() => ui.on('change', force), [])
 }
 
-/** Re-render (throttled) when the runtime emits any of the given events. */
+/**
+ * Re-render (throttled) when the runtime emits any of the given events. Nothing
+ * is drawn while the app is in the background: tasks run on, and the page
+ * catches up when it is shown again.
+ */
 export function useRuntime(events, filter, ms = 150) {
   const [, force] = useReducer(x => x + 1, 0)
   const fref = useRef(filter)
@@ -89,9 +93,12 @@ export function useRuntime(events, filter, ms = 150) {
   useEffect(() => {
     const rt = ui.rt
     if (!rt) return undefined
-    const run = throttle(() => force(), ms)
+    let stale = false
+    const run = throttle(() => { if (document.hidden) stale = true; else force() }, ms)
+    const shown = () => { if (!document.hidden && stale) { stale = false; force() } }
+    document.addEventListener('visibilitychange', shown)
     const offs = events.map(ev => rt.on(ev, (arg) => { if (!fref.current || fref.current(ev, arg)) run() }))
-    return () => offs.forEach(off => off())
+    return () => { document.removeEventListener('visibilitychange', shown); offs.forEach(off => off()) }
   }, [events.join(',')])
 }
 

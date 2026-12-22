@@ -2,12 +2,15 @@ import { h } from 'preact'
 import { useState, useEffect } from 'preact/hooks'
 import { Icon } from '../icons.jsx'
 import { t, setLanguage } from '../i18n.js'
-import { ui, navigate, menu, confirm, toast, closeOverlay, useRuntime, back } from '../store.js'
+import { ui, navigate, menu, confirm, toast, closeOverlay, useRuntime, useForce, back } from '../store.js'
 import { Page, Pivot, Section, Field, Toggle, Select, Button, ListItem, Spinner, registerOverlay, RAW } from '../components.jsx'
 import { THIRD_PARTY_CATALOG, DEEPSEEK_MODELS, DEEPSEEK_BASE_URL, PROTOCOLS } from '../../core/llm/index.js'
 import { PRESETS } from '../../core/prompt.js'
 import { effortLabel, PERM_LABEL, pickModel } from '../composer.jsx'
 import { clone, errorMessage } from '../../core/util.js'
+
+// The Trident engine of Windows Phone 8.1 needs the gateway for HTTPS; everything newer connects directly.
+const MODERN_TLS = typeof navigator !== 'undefined' && !/Trident|Windows Phone 8/.test(navigator.userAgent)
 
 // ---------------------------------------------------------------- secret input
 
@@ -56,7 +59,7 @@ function GatewaySection() {
   }
   return (
     <Section title={t('gateway')}>
-      <div className="help">{t('gatewayHelp')}</div>
+      <div className="help">{t(MODERN_TLS ? 'gatewayHelpOptional' : 'gatewayHelp')}</div>
       <Field label={t('gatewayUrl')}><input className="input mono" {...RAW} type="url" placeholder="http://192.168.1.100:8787" value={url} onInput={e => setUrl(e.target.value)} /></Field>
       <Field label={t('gatewayCode')}><input className="input mono" {...RAW} value={code} onInput={e => setCode(e.target.value)} placeholder="123456" /></Field>
       <Field label={t('gatewayRoute')}>
@@ -68,6 +71,18 @@ function GatewaySection() {
       </div>
     </Section>
   )
+}
+
+/** Whether the phone lets the app go on in the background right now, and its memory. */
+function BackgroundState() {
+  const force = useForce()
+  useEffect(() => { const timer = setInterval(() => force(), 2000); return () => clearInterval(timer) }, [])
+  const p = ui.platform
+  const keep = p.keepState ? p.keepState() : null
+  const mem = p.memory ? p.memory() : null
+  if (!keep && !mem) return null
+  const line = !keep ? '' : keep.kind === 'backgroundAudio' ? t('bgScreenOff') : keep.held ? t('bgLimited') : keep.denied ? t('bgDenied') : t('bgIdle')
+  return <div className="help">{line}{line && mem ? <br /> : null}{mem ? t('memoryUse', mem) : null}</div>
 }
 
 function GeneralTab() {
@@ -94,6 +109,11 @@ function GeneralTab() {
         <Field label={t('usageDisplay')}><Select value={g.usageDisplay} onChange={v => set({ usageDisplay: v })} options={[{ value: 'detailed', label: t('usageDetailed') }, { value: 'compact', label: t('usageCompact') }]} /></Field>
         <Toggle label={t('notifications')} value={g.notifications} onChange={v => set({ notifications: v })} />
         <Toggle label={t('sendOnEnter')} value={g.sendOnEnter} onChange={v => set({ sendOnEnter: v })} />
+      </Section>
+      <Section title={t('background')}>
+        <Toggle label={t('autoResume')} hint={t('autoResumeHint')} value={g.autoResume !== false} onChange={v => set({ autoResume: v })} />
+        {ui.platform.keepRunning ? <Toggle label={t('keepAlive')} hint={t('keepAliveHint')} value={!!g.keepAlive} onChange={v => set({ keepAlive: v })} /> : null}
+        <BackgroundState />
       </Section>
       <GatewaySection />
       <Section title={t('version')}><div className="muted">DSH Mobile {typeof __DSH_VERSION__ !== 'undefined' ? __DSH_VERSION__ : ''} ({typeof __DSH_BUILD__ !== 'undefined' ? __DSH_BUILD__ : 'dev'}) · {ui.platform.hint}</div></Section>
@@ -414,7 +434,7 @@ function ApiKeyDialog({ o }) {
       <div className="dialog-title">{t('addApiKeyTitle')}</div>
       {needsGateway || gw ? (
         <div>
-          <div className="help small">{t('gatewayHelp')}</div>
+          <div className="help small">{t(MODERN_TLS ? 'gatewayHelpOptional' : 'gatewayHelp')}</div>
           <Field label={t('gatewayUrl')}><input className="input mono" {...RAW} type="url" value={gw} placeholder="http://192.168.1.100:8787" onInput={e => setGw(e.target.value)} /></Field>
           <Field label={t('gatewayCode')}><input className="input mono" {...RAW} value={code} onInput={e => setCode(e.target.value)} /></Field>
         </div>

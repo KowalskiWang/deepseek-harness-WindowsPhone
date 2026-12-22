@@ -35,7 +35,7 @@ import { createDshBridge } from './dsh-bridge.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
-const VERSION = '0.2.3'
+const VERSION = '0.3.0'
 
 // ---------------------------------------------------------------- options
 function arg(name, def) {

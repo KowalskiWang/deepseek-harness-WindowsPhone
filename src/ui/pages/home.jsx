@@ -128,18 +128,12 @@ export function HomePage() {
 
   useEffect(() => {
     if (!query || query.length < 2) { setContentHits([]); return undefined }
+    let alive = true
     const timer = setTimeout(async () => {
-      const hits = []
-      for (const m of all.slice(0, 40)) {
-        try {
-          const s = await rt.sessions.open(m.id)
-          const found = s.events.some(ev => (ev.type === 'user/message' || ev.type === 'assistant/message') && (ev.data.content || []).some(b => b.type === 'text' && b.text.toLowerCase().indexOf(query.toLowerCase()) >= 0))
-          if (found) hits.push(m.id)
-        } catch (e) { /* skip */ }
-      }
-      setContentHits(hits)
-    }, 250)
-    return () => clearTimeout(timer)
+      const hits = await rt.sessions.search(query, all.map(m => m.id), () => alive).catch(() => [])
+      if (alive) setContentHits(hits)
+    }, 300)
+    return () => { alive = false; clearTimeout(timer) }
   }, [query])
 
   let list = all
@@ -201,6 +195,7 @@ export function HomePage() {
           { label: t('addWorkspace'), onClick: () => dialog('workspaces', {}) },
           { label: t('files'), onClick: () => { const ws = rt.workspaces.mostRecent(); if (ws) navigate('files', { root: ws.path, title: wsName(ws) }) } },
           { label: t('about'), onClick: () => navigate('about') },
+          ...(rt.vfs.virtualChildren('/phone').length ? [{ label: t('phoneFiles'), onClick: () => navigate('files', { root: '/phone', title: t('phoneFiles') }) }] : []),
         ]}
       />
     </div>

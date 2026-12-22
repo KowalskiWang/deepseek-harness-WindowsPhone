@@ -1,7 +1,9 @@
 // LLM error taxonomy and retry policy, mirroring upstream dsh-llm / dsh-llm-retry.
 import { makeError, parseRetryAfter } from '../util.js'
 
-export const RETRYABLE_DEFAULT = ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT']
+// STREAM_CLOSED is not in upstream's list: Windows reports a connection lost in the
+// middle of a reply as its ordinary end.
+export const RETRYABLE_DEFAULT = ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT']
 
 export function llmError(code, message, extra) {
   return makeError(code, message, Object.assign({ llm: true }, extra || {}))

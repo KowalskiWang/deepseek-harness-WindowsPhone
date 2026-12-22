@@ -12,6 +12,7 @@ export function installPhoneIntegration(rt, platform) {
   let lastBusy
   let lastBadge = -1
   let keep = false
+  let always = false
 
   const refresh = () => {
     const agents = Object.keys(rt.agents).map(k => rt.agents[k])
@@ -22,6 +23,8 @@ export function installPhoneIntegration(rt, platform) {
     if (busy !== lastBusy && platform.busy) { lastBusy = busy; platform.busy(busy) }
     const want = running.length > 0
     if (want !== keep && platform.keepRunning) { keep = want; platform.keepRunning(want, 'tasks') }
+    const stay = !!rt.settings.get().general.keepAlive
+    if (stay !== always && platform.keepRunning) { always = stay; platform.keepRunning(stay, 'always') }
     if (platform.badge) {
       const unread = rt.sessions.list().filter(m => m.unread && !m.archived && !m.isSubagent).length
       const n = waiting + unread
@@ -32,6 +35,7 @@ export function installPhoneIntegration(rt, platform) {
 
   rt.on('agent', later)
   rt.on('sessions', later)
+  rt.on('settings', later)
   if (rt.remote) {
     // sessions running on the computer: same signals as local ones
     const as = s => ({ meta: { title: s.title || 'dsh' }, session: { id: 'remote:' + s.id } })
