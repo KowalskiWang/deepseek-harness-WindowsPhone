@@ -85,6 +85,8 @@ export function createXhrHttp() {
             }
             pump()
             const res = { status: xhr.status, headers: parseHeaders(xhr.getAllResponseHeaders()) }
+            if (opts.viaGateway) res.finalUrl = res.headers['x-dsh-final-url']
+            else if (xhr.responseURL) res.finalUrl = xhr.responseURL
             if (opts.responseType === 'arraybuffer') {
               res.bytes = xhr.response ? new Uint8Array(xhr.response) : new Uint8Array(0)
               res.text = ''

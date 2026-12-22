@@ -447,6 +447,13 @@ export async function createWinrtPlatform() {
     deviceInfo: () => device,
     persistent: true,
     vfs, downloadRoots, downloadFile,
+    async videoProperties(path) {
+      const r = vfs.route(path)
+      const file = r && await r.mount.backend._item(r.rel)
+      if (!file || isFolder(file)) throw makeError('ENOENT', 'File not found: ' + path)
+      const props = await wrap(file.properties.getVideoPropertiesAsync())
+      return { durationMs: props.duration, width: props.width, height: props.height }
+    },
     async musicProperties(path) {
       const r = vfs.route(path)
       const file = r && await r.mount.backend._item(r.rel)

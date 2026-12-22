@@ -35,6 +35,7 @@ function BuiltinTab() {
         <ResetRow section="subagent" />
       </Section>
       <Section title={t('webSettings')}>
+        <Toggle label={t('mediaDownloadRule')} hint={t('mediaRuleHint')} value={s.web.mediaDownloadRule} onChange={v => up('web', { mediaDownloadRule: v })} />
         <Field label={t('searchProvider')}><Select value={s.web.searchProvider} onChange={v => up('web', { searchProvider: v })} options={[{ value: 'auto', label: t('spAuto') }, { value: 'deepseek-search-api', label: t('spApi') }, { value: 'deepseek-native', label: t('spNative') }]} /></Field>
         <Num label={t('maxSearches')} value={s.web.maxSearchesPerRequest} min={1} max={10} onChange={v => up('web', { maxSearchesPerRequest: v })} />
         <Num label={t('resultsPerSearch')} value={s.web.resultsPerSearch} min={1} max={50} onChange={v => up('web', { resultsPerSearch: v })} />

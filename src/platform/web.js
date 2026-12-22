@@ -98,9 +98,11 @@ export async function createWebPlatform() {
       const a = document.createElement('a')
       // IE Mobile has neither msSaveOrOpenBlob nor <a download>: let the caller save into the workspace
       if (!('download' in a) || typeof URL === 'undefined' || !URL.createObjectURL) return Promise.resolve(null)
-      a.href = URL.createObjectURL(blob)
+      const url = URL.createObjectURL(blob)
+      a.href = url
       a.download = name
       document.body.appendChild(a); a.click(); document.body.removeChild(a)
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
       return Promise.resolve(name)
     },
     notify() { /* the browser build shows in-app toasts only */ },

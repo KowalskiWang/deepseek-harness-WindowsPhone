@@ -10,6 +10,7 @@ import { Agent, PERMISSION_PRESETS, MAX_AUTO_RESUMES } from './agent.js'
 import { FS_TOOLS, sandboxAware, readTool, writeTool, editTool, applyPatchTool, readImageTool, globTool, grepTool } from './tools/fs-tools.js'
 import { todoWriteTool, exitPlanModeTool, askUserQuestionTool, presentTool } from './tools/basic-tools.js'
 import { createWebSearchTool, createWebFetchTool } from './tools/web-tools.js'
+import { runToolCall } from './tools/runtime.js'
 import { createDownloadTool } from './tools/download-tool.js'
 import { createCodeTool } from './tools/code-tool.js'
 import { createSubagentTools } from './tools/subagent-tools.js'
@@ -64,6 +65,7 @@ export class Runtime extends Emitter {
       getCredential: id => this.settings.getCredential(id),
       codeRunner: platform.codeRunner,
       downloadFile: platform.downloadFile,
+      videoProperties: platform.videoProperties,
       platformHint: () => platform.hint,
       /** Operational diagnostics (run_code outcomes…); the UI forwards them to the gateway log. */
       diagnostic: (kind, data) => this.emit('diagnostic', { kind, data }),
@@ -280,6 +282,21 @@ export class Runtime extends Emitter {
     const { skills } = await discoverSkills(this.vfs, skillRoots(root, this.settings.get().skills))
     this._skills = { at: Date.now(), key, list: skills }
     return skills
+  }
+
+  // Manual downloads never create a chat, send a model request or store the URL in session history.
+  async downloadDirect(url, filename, signal) {
+    const ws = this.workspaces.mostRecent()
+    if (!ws) throw makeError('NO_WORKSPACE', 'Choose a workspace first.')
+    const input = { url: url.trim() }
+    if (filename && filename.trim()) input.filename = filename.trim()
+    const tool = this.tools.web.find(t => t.name === 'download_file')
+    const result = await runToolCall(tool, { name: tool.name, input }, {
+      signal, vfs: this.vfs, cwd: ws.path,
+      sandbox: { mode: 'workspace-write', approvalPolicy: 'never', workspaceRoot: ws.path, writableRoots: this.platform.downloadRoots || [] },
+    })
+    if (result.isError) throw makeError(result.code, textOfBlocks(result.content))
+    return result.display
   }
 
   // ------------------------------------------------------------------ sending & commands

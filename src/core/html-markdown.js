@@ -2,8 +2,8 @@
 // headings, fenced code, "-" bullets and GFM tables). It tokenizes HTML itself
 // so it never instantiates untrusted markup in the app's privileged context.
 
-const DROP = { script: 1, style: 1, noscript: 1, template: 1, iframe: 1, object: 1, embed: 1, svg: 1, canvas: 1, head: 1, select: 1, button: 1, form: 0 }
-const VOID = { br: 1, hr: 1, img: 1, input: 1, meta: 1, link: 1, area: 1, base: 1, col: 1, embed: 1, source: 1, track: 1, wbr: 1 }
+const DROP = { script: 1, style: 1, noscript: 1, template: 1, iframe: 1, object: 1, embed: 1, svg: 1, canvas: 1, select: 1, button: 1, form: 0 }
+const VOID = { br: 1, hr: 1, img: 1, input: 1, meta: 1, link: 1, area: 1, base: 1, col: 1, embed: 1, enclosure: 1, "media:content": 1, source: 1, track: 1, wbr: 1 }
 const BLOCK = { p: 1, div: 1, section: 1, article: 1, main: 1, header: 1, footer: 1, nav: 1, aside: 1, figure: 1, figcaption: 1, address: 1, details: 1, summary: 1, dl: 1, dt: 1, dd: 1, center: 1 }
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', hellip: '…', mdash: '—', ndash: '–', laquo: '«', raquo: '»', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', middot: '·', bull: '•', times: '×', deg: '°', trade: '™', euro: '€', yen: '¥', pound: '£' }
@@ -49,6 +49,7 @@ export function parseHtml(html) {
       const tag = m[2].toLowerCase()
       const node = { tag, attrs: parseAttrs(m[3] || ''), children: [] }
       if (DROP[tag]) {
+        if (VOID[tag] || m[4]) continue
         // skip raw content up to the matching close tag
         const closeRe = new RegExp('</' + tag + '\\s*>', 'ig')
         closeRe.lastIndex = re.lastIndex
@@ -85,17 +86,58 @@ function inlineText(node) {
   return s
 }
 
-function resolveHref(href, base) {
-  if (!href) return ''
-  if (/^(https?:|mailto:)/i.test(href)) return href
-  if (/^\/\//.test(href)) return 'https:' + href
-  if (!base) return href
-  const m = /^(https?:\/\/[^/]+)(\/[^?#]*)?/i.exec(base)
+function resolveHref(raw, base) {
+  const href = (raw || '').trim()
+  if (!href || href.charAt(0) === '#') return ''
+  if (/^(https?:\/\/|mailto:)/i.test(href)) return href
+  if (/^[a-z][\w+.-]*:/i.test(href)) return ''
+  const m = /^(https?:)\/\/([^/?#]+)(\/[^?#]*)?/i.exec(base || '')
+  if (href.slice(0, 2) === '//') return (m ? m[1] : 'https:') + href
   if (!m) return href
-  if (href.charAt(0) === '/') return m[1] + href
-  if (href.charAt(0) === '#' || /^javascript:/i.test(href)) return ''
-  const dir = (m[2] || '/').replace(/[^/]*$/, '')
-  return m[1] + dir + href
+  const origin = m[1] + '//' + m[2]
+  const path = m[3] || '/'
+  if (href.charAt(0) === '?') return origin + path + href
+  const parts = href.split(/[?#]/, 1)[0]
+  const segments = (parts.charAt(0) === '/' ? parts : path.replace(/[^/]*$/, '') + parts).slice(1).split('/')
+  const out = []
+  for (const part of segments) {
+    if (part === '..') out.pop()
+    else if (part !== '.') out.push(part)
+  }
+  return origin + '/' + out.join('/') + href.slice(parts.length)
+}
+
+// The visible page often only contains a player. Preserve file candidates before
+// Markdown conversion drops head metadata, source elements and unlabeled links.
+// Never execute page code or request candidates just because the page lists them.
+function fileCandidates(tree, base) {
+  const links = []
+  const seen = {}
+  let chars = 0
+  function add(raw, label) {
+    if (!raw || links.length >= 40 || chars >= 12000) return
+    const url = resolveHref(raw, base)
+    if (!/^https?:\/\/[^/?#]+/i.test(url) || /[\x00-\x1f]/.test(url) || /^https?:\/\/[^/?#]*@/i.test(url) || seen[url] || url.length > 12000) return
+    seen[url] = true
+    chars += url.length
+    links.push('- ' + label + ' ' + url)
+  }
+  function visit(node) {
+    const a = node.attrs
+    const tag = node.tag
+    if (tag === 'audio' || tag === 'video' || tag === 'source' || tag === 'track') add(a.src || a['data-src'], tag)
+    if (tag === 'enclosure' || tag === 'media:content') add(a.url, tag)
+    if (tag === 'a' && (a.download !== undefined || !inlineText(node).trim())) add(a.href, 'link')
+    if (tag === 'link' && /^(enclosure|preload)$/i.test(a.rel) && (a.rel === 'enclosure' || /^(audio|video|image)$/i.test(a.as))) add(a.href, 'link')
+    if (tag === 'meta') {
+      const key = a.property || a.name || a.itemprop || ''
+      if (/^(og:(audio|image|video)(:secure_url|:url)?|twitter:(image|player:stream)|contentUrl)$/i.test(key)) add(a.content, key)
+    }
+    if (tag === 'img' && a['data-src']) add(a['data-src'], 'image')
+    for (const child of node.children) if (child.tag) visit(child)
+  }
+  visit(tree)
+  return links.length ? 'File links from page markup (unverified)\n' + links.join('\n') + '\n\n' : ''
 }
 
 function render(node, ctx) {
@@ -107,6 +149,7 @@ function render(node, ctx) {
   const tag = node.tag
   const kids = () => (node.children || []).map(c => render(c, ctx)).join('')
   switch (tag) {
+    case 'head': return ''
     case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': {
       const t = kids().trim()
       return t ? '\n\n' + '#'.repeat(Number(tag[1])) + ' ' + t + '\n\n' : ''
@@ -186,9 +229,11 @@ export function htmlToMarkdown(html, baseUrl) {
   if (!tree) return '[HTML content omitted: unable to convert safely.]'
   const body = findFirst(tree, 'body') || tree
   const tm = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(String(html || ''))
-  let md = render(body, { base: baseUrl })
+  const baseNode = findFirst(tree, 'base')
+  const base = (baseNode && resolveHref(baseNode.attrs.href, baseUrl)) || baseUrl
+  let md = render(body, { base })
   md = md.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
   const title = tm ? decodeEntities(tm[1]).replace(/\s+/g, ' ').trim() : ''
   if (title && md.indexOf('# ' + title) < 0) md = '# ' + title + '\n\n' + md
-  return md
+  return fileCandidates(tree, base) + md
 }

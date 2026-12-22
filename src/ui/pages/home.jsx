@@ -3,8 +3,9 @@ import { useState, useEffect } from 'preact/hooks'
 import { Icon, Logo } from '../icons.jsx'
 import { t } from '../i18n.js'
 import { ui, navigate, menu, prompt, confirm, toast, dialog, closeOverlay, useRuntime } from '../store.js'
-import { AppBar, ListItem, Empty, relTime, copyText, Button, registerOverlay, Select, Field } from '../components.jsx'
-import { clip } from '../../core/util.js'
+import { AppBar, ListItem, Empty, relTime, copyText, Button, registerOverlay, Select, Field, Spinner, RAW } from '../components.jsx'
+import { basename } from '../../core/paths.js'
+import { clip, createAbort } from '../../core/util.js'
 
 export function wsName(ws) {
   if (!ws) return t('ungrouped')
@@ -162,6 +163,7 @@ export function HomePage() {
       <div className="page-header">
         <div className="brand" onClick={() => startNewSession()}><Logo size={26} /><span className="brand-name">DSH</span><span className="badge">{t('preview')}</span></div>
         <div className="page-actions">
+          <button className="icon-btn" aria-label={t('directDownload')} onClick={() => dialog('directDownload', {})}><Icon name="download" size={22} /></button>
           <button className="icon-btn" onClick={() => setQuery(query === null ? '' : null)} aria-label={t('searchSessions')}><Icon name="search" size={22} /></button>
         </div>
       </div>
@@ -259,3 +261,63 @@ function WorkspacesDialog({ o }) {
   )
 }
 registerOverlay('workspaces', WorkspacesDialog)
+
+function DirectDownload({ o }) {
+  const [url, setUrl] = useState('')
+  const [filename, setFilename] = useState('')
+  const [transfer, setTransfer] = useState(null)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(null)
+  const start = async () => {
+    if (transfer || !url.trim()) return
+    const ctl = createAbort()
+    o.dismissable = false
+    setTransfer(ctl)
+    setError('')
+    try {
+      const result = await ui.rt.downloadDirect(url, filename, ctl.signal)
+      setSaved(result)
+    } catch (e) {
+      if (!ctl.signal.aborted) setError(e.code === 'EEXIST' ? t('downloadConflict') : e.code === 'DOWNLOAD_HTML' ? t('downloadPage') : e.message)
+    } finally {
+      o.dismissable = true
+      setTransfer(null)
+    }
+  }
+  const close = () => closeOverlay(o)
+  const open = async () => {
+    try {
+      if (ui.platform.openFile) {
+        await ui.platform.openFile(saved.path)
+      } else {
+        const bytes = await ui.rt.vfs.readBytes(saved.path)
+        const file = await ui.platform.saveFile(basename(saved.path), bytes, 'application/octet-stream')
+        if (!file) { toast(t('exportDone', { path: saved.path })); close(); return }
+      }
+      close()
+    } catch (e) { toast(e.message, { kind: 'error' }) }
+  }
+  return (
+    <div className="dialog">
+      <div className="dialog-title">{saved ? t('downloadSaved') : t('directDownload')}</div>
+      {saved ? <div className="dialog-body" style={{ wordWrap: 'break-word' }}>{saved.devicePath || saved.path}{'\n'}{saved.size} B</div> : (
+        <div>
+          <Field label={t('directUrl')} hint={t('directHint')}>
+            <input className="input" {...RAW} type="url" placeholder="https://…" value={url} disabled={!!transfer} onInput={e => setUrl(e.target.value)} />
+          </Field>
+          <Field label={t('downloadAs')} hint={t('downloadAsHint')}>
+            <input className="input" {...RAW} placeholder="video.mp4" value={filename} disabled={!!transfer} onInput={e => setFilename(e.target.value)} />
+          </Field>
+          {error && <div className="err small" role="alert">{error}</div>}
+          {transfer && <div role="status"><Spinner /> {t('downloading')}</div>}
+        </div>
+      )}
+      <div className="dialog-buttons">
+        <Button onClick={() => transfer ? transfer.abort('cancel') : close()}>{saved ? t('close') : t('cancel')}</Button>
+        {saved ? <Button kind="primary" onClick={open}>{t(ui.platform.openFile ? 'openInApp' : 'save')}</Button>
+          : <Button kind="primary" disabled={!!transfer || !url.trim()} onClick={start}>{t('tv_download')}</Button>}
+      </div>
+    </div>
+  )
+}
+registerOverlay('directDownload', DirectDownload)

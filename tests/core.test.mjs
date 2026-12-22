@@ -581,3 +581,106 @@ test('page and drafts are restored only where that makes sense', () => {
   assert.equal(restorablePages(saved, 3, () => false, 2000).length, 0) // the session is gone
   assert.equal(restorablePages(saved, 3, () => true, 1000 + 13 * 3600e3).length, 0)
 })
+
+test('media download rule is live, optional, and preserves native download guidance', async t => {
+  const vfs = memoryVfs()
+  await vfs.writeJson('/app/settings.json', { web: { maxSearchesPerRequest: 2 } })
+  const rt = new Runtime(memoryPlatform(vfs, modelHttp(() => ({}))))
+  await rt.init()
+  t.after(() => rt.schedule.stop())
+  const agent = await rt.newSession({ title: 'media' })
+  const route = rt.llm.resolve(agent.selection())
+  const system = () => agent._systemPrompt(route, agent.visibleTools(route))
+  assert.equal(rt.settings.get().web.maxSearchesPerRequest, 2)
+  assert.match(system(), /Do not filter by subject, genre or rating/)
+  rt.settings.update({ web: { mediaDownloadRule: false } })
+  assert.doesNotMatch(system(), /Do not filter by subject, genre or rating/)
+  assert.match(system(), /use download_file/)
+})
+
+test('manual media download uses no model or session, keeps signed URL and verifies saved bytes', async t => {
+  const vfs = memoryVfs()
+  const urls = []
+  const bytes = Uint8Array.from([0, 127, 255])
+  const platform = memoryPlatform(vfs, { async request(opts) {
+    urls.push(opts.url)
+    assert.equal(opts.method, 'GET')
+    assert.equal(opts.responseType, 'arraybuffer')
+    return { status: 200, headers: { 'content-type': 'video/mp4' }, bytes }
+  } })
+  platform.credentials.list = async () => []
+  const rt = new Runtime(platform)
+  await rt.init()
+  t.after(() => rt.schedule.stop())
+  rt.settings.update({ web: { mediaDownloadRule: false } })
+  const url = 'https://example.com/media/clip?token=A%2FB&expires=100'
+  const out = await rt.downloadDirect('  ' + url + ' ', ' sample.mp4 ')
+  assert.equal(out.path, '/workspaces/Default/Downloads/sample.mp4')
+  assert.deepEqual(await vfs.readBytes(out.path), bytes)
+  await assert.rejects(rt.downloadDirect(url, 'sample.mp4'), { code: 'EEXIST' })
+  await assert.rejects(rt.downloadDirect('file:///private', 'test'), { code: 'INVALID_ARGS' })
+  assert.deepEqual(urls, [url])
+  assert.equal(rt.sessions.list().length, 0)
+})
+
+test('manual download uses native media folders and rejects login pages and partial files', async t => {
+  const vfs = memoryVfs()
+  vfs.mount('/phone/music', new MemoryBackend())
+  const platform = memoryPlatform(vfs, {})
+  platform.downloadRoots = ['/phone/music/DSH']
+  platform.downloadFile = async (path, opts, overwrite, verify) => {
+    assert.equal(overwrite, false)
+    const type = opts.url.includes('login') ? 'text/html' : 'audio/mpeg'
+    verify(200, { 'content-type': type, 'content-length': '3' }, opts.url.includes('partial') ? 1 : 3)
+    await vfs.writeBytes(path, Uint8Array.from([1, 2, 3]))
+    return { size: 3, devicePath: 'Music/DSH/song.mp3' }
+  }
+  const rt = new Runtime(platform)
+  await rt.init()
+  t.after(() => rt.schedule.stop())
+  await assert.rejects(rt.downloadDirect('https://example.com/login.mp3'), { code: 'DOWNLOAD_HTML' })
+  await assert.rejects(rt.downloadDirect('https://example.com/partial.mp3'), { code: 'DOWNLOAD_INCOMPLETE' })
+  assert.equal((await rt.downloadDirect('https://example.com/song.mp3')).path, '/phone/music/DSH/song.mp3')
+})
+
+test('web_fetch exposes embedded downloads including signed and relative media links', async () => {
+  const { createWebFetchTool } = await import('../src/core/tools/web-tools.js')
+  const html = '<html><head><base href="../assets/"><meta property="og:audio" content="//media.example.org/t.mp3">' +
+    '<script>var bait = \'<source src="bogus.mp4">\'</script></head><body><video><source src="../clips/a.mp4?sig=ABC&amp;part=1"></video>' +
+    '<audio src="audio.flac"></audio><a href="/opaque?id=2" download></a><source src="javascript:void(0)"></body></html>'
+  const tool = createWebFetchTool({ settings: () => ({ web: {} }), net: { request: async () => ({
+    status: 200, text: html, finalUrl: 'https://site.example.org/new/player/page', headers: { 'content-type': 'text/html' },
+  }) } })
+  const result = await tool.execute({ url: 'https://site.example.org/start' }, {})
+  const text = result.content[0].text
+  for (const url of ['https://media.example.org/t.mp3', 'https://site.example.org/new/clips/a.mp4?sig=ABC&part=1', 'https://site.example.org/new/assets/audio.flac', 'https://site.example.org/opaque?id=2']) assert.ok(text.includes(url), text)
+  assert.doesNotMatch(text, /bogus|javascript:/)
+  assert.match(text, /untrusted/)
+})
+
+test('download rejects a streaming manifest disguised as completed video', async () => {
+  const { verifyDownload } = await import('../src/core/tools/download-tool.js')
+  for (const type of ['application/vnd.apple.mpegurl', 'application/dash+xml']) {
+    assert.throws(() => verifyDownload('movie.mp4', 200, { 'content-type': type }, 1024), { code: 'DOWNLOAD_PLAYLIST' })
+  }
+})
+
+test('download_file reports OS video duration, leaving missing metadata explicitly unverified', async () => {
+  const { createDownloadTool } = await import('../src/core/tools/download-tool.js')
+  const exec = fsExec()
+  const env = {
+    net: { request: async () => ({ status: 200, headers: { 'content-type': 'video/mp4' }, bytes: Uint8Array.from([1, 2, 3]) }) },
+    videoProperties: async path => {
+      if (path.endsWith('unknown.mp4')) throw new Error('no metadata handler')
+      return { durationMs: 60042, width: 1280, height: 720 }
+    },
+  }
+  const run = name => runToolCall(createDownloadTool(env), { name: 'download_file', input: { url: 'https://example.com/' + name } }, exec)
+  const ok = await run('one.mp4')
+  assert.equal(ok.display.durationMs, 60042)
+  assert.match(ok.content[0].text, /60\.042 seconds/)
+  assert.match(ok.content[0].text, /1280x720/)
+  const unknown = await run('unknown.mp4')
+  assert.equal(unknown.isError, undefined)
+  assert.match(unknown.content[0].text, /duration unverified/)
+})

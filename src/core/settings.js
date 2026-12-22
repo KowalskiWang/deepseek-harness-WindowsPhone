@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = {
   },
   agent: { maxParallelToolCalls: 10, applyPatch: false, compactThreshold: 0 },
   subagent: { maxDepth: 1, maxParallel: 8, allowModelSelection: true },
-  web: { searchProvider: 'auto', maxSearchesPerRequest: 5, resultsPerSearch: 10, fetchProvider: 'direct', sendOriginalQuestion: true, searchModel: 'deepseek-flash', apiKeyRef: false, allowPrivateFetch: false },
+  web: { mediaDownloadRule: true, searchProvider: 'auto', maxSearchesPerRequest: 5, resultsPerSearch: 10, fetchProvider: 'direct', sendOriginalQuestion: true, searchModel: 'deepseek-flash', apiKeyRef: false, allowPrivateFetch: false },
   code: { timeoutMs: 120000 },
   mcp: { servers: [] },
   skills: { customDirs: [] },

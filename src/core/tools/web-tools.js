@@ -160,7 +160,7 @@ function isPrivateHost(host) {
 export function createWebFetchTool(env) {
   return {
     name: 'web_fetch',
-    description: 'Fetch the content of a specific HTTP(S) URL and return it decoded to text.',
+    description: 'Fetch the content of a specific HTTP(S) URL and return it decoded to text. Direct HTML fetching also extracts candidate file URLs from embedded audio, video, download controls and metadata.',
     parameters: {
       type: 'object',
       properties: { url: { type: 'string', description: 'The HTTP(S) URL to fetch.' } },
@@ -196,7 +196,7 @@ export function createWebFetchTool(env) {
       }
       const type = String(res.headers['content-type'] || '').toLowerCase()
       let body = res.text || ''
-      if (/html|xml/.test(type) || /^\s*<(!doctype|html)/i.test(body.slice(0, 200))) body = htmlToMarkdown(body, args.url)
+      if (/html|xml/.test(type) || /^\s*<(!doctype|html)/i.test(body.slice(0, 200))) body = htmlToMarkdown(body, res.finalUrl || args.url)
       else if (!/^(text\/|application\/(json|javascript|x-javascript|ld\+json|xml|yaml|x-yaml|toml))/.test(type) && type) {
         body = `[binary content (${type}) cannot be shown as text]`
       }
