@@ -10,6 +10,7 @@ import { createXhrHttp } from './http-xhr.js'
 import { createWinrtHttp } from './http-winrt.js'
 import { createWorkerRunner } from '../core/tools/code-tool.js'
 import { createImageTools, sniffMime } from './dom-common.js'
+import { createVoice, createBanner, openMicSettings } from './voice.js'
 
 const RESOURCE = 'DSH Mobile'
 
@@ -622,6 +623,10 @@ export async function createWinrtPlatform() {
       } catch (e) { return false }
     },
     vibrate,
+    /** Speech recognition on the phone itself; null in packages without the engine. */
+    voice: createVoice(),
+    banner: createBanner(),
+    openMicSettings,
     /**
      * Windows 10 Mobile: ask to keep running while work is in progress, so it can
      * finish after the user switches apps. Held per reason ('tasks', 'selftest', …)

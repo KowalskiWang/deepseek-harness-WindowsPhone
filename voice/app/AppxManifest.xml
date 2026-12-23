@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 独立的语音识别测试应用，与 DSH Mobile 是两个应用，互不影响。没有申请联网权限。 -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
+ IgnorableNamespaces="uap mp">
+  <Identity Name="VoiceTest.Lumia" Publisher="CN=DSH Mobile" Version="__VERSION__" ProcessorArchitecture="arm"/>
+  <mp:PhoneIdentity PhoneProductId="7e1b5a94-2f0c-4c37-9b52-c1d06f3a8e27" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
+  <Properties>
+    <DisplayName>语音测试</DisplayName>
+    <PublisherDisplayName>DSH Mobile</PublisherDisplayName>
+    <Logo>StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.15063.0" MaxVersionTested="10.0.15254.0"/>
+  </Dependencies>
+  <Resources><Resource Language="zh-CN"/></Resources>
+  <Applications>
+    <Application Id="App" StartPage="index.html">
+      <uap:VisualElements DisplayName="语音测试" Description="在手机本地识别语音" Square150x150Logo="Tile.png" Square44x44Logo="Icon.png" BackgroundColor="#4D6BFE">
+        <uap:DefaultTile ShortName="语音测试">
+          <uap:ShowNameOnTiles><uap:ShowOn Tile="square150x150Logo"/></uap:ShowNameOnTiles>
+        </uap:DefaultTile>
+        <uap:SplashScreen Image="Splash.png" BackgroundColor="#101318"/>
+        <uap:InitialRotationPreference><uap:Rotation Preference="portrait"/></uap:InitialRotationPreference>
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <DeviceCapability Name="microphone"/>
+  </Capabilities>
+  <Extensions>
+    <Extension Category="windows.activatableClass.inProcessServer">
+      <InProcessServer>
+        <Path>Voice.dll</Path>
+        <ActivatableClass ActivatableClassId="Voice.Engine" ThreadingModel="both"/>
+      </InProcessServer>
+    </Extension>
+  </Extensions>
+</Package>

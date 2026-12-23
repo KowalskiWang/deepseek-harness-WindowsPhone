@@ -16,6 +16,7 @@ import { SessionStore, textOfBlocks } from '../core/session.js'
 import { SANDBOX_CASES, SANDBOX_TOOLS, checkSandboxCase } from './sandbox-cases.js'
 import { hasPending } from '../core/remote-dsh.js'
 import { navigate, back, current } from '../ui/store.js'
+import { rehearse } from '../ui/voice.jsx'
 
 export const REQUEST_PATH = '/app/selftest-request.json'
 export const RESULT_PATH = '/app/selftest-result.json'
@@ -459,6 +460,23 @@ export class SelfTest extends Emitter {
       const got = String(await p.clipboard.paste() || '').replace(/\r\n/g, '\n')
       assert(got === text, 'read back ' + JSON.stringify(got))
       return { chars: got.length }
+    })
+    await this.check('voice: wake word and command', async () => {
+      if (!p.voice) return { skip: 'no speech engine in this package' }
+      const r = await rehearse('models/wake.wav', 25)
+      const said = r.events.filter(e => e[1] === 'command').map(e => e[2])[0]
+      assert(/天气/.test(said || ''), 'heard ' + JSON.stringify(r.events))
+      return r
+    })
+    await this.check('voice: text at the top of the screen', async () => {
+      if (!p.banner) return { skip: 'not available' }
+      p.banner.show({ title: 'DSH self-test', text: '…', cancel: 'OK' })
+      const seen = []
+      for (const text of ['帮我查一下', '帮我查一下明天北京的天气']) { await sleep(900); seen.push(await p.banner.update({ text })) }
+      await sleep(900)
+      p.banner.hide()
+      assert(seen.every(Boolean), 'the text could not be changed: ' + seen)
+      return 'shown, changed twice, hidden'
     })
     await this.check('memory', () => (p.memory && p.memory()) || { skip: 'not available' })
     await this.check('keyboard (InputPane)', () => {

@@ -151,9 +151,8 @@ input[type=range] { width: 100%; }
 .chip-accent { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .chip-model { color: var(--text); }
 .chip-text { -ms-flex: 0 1 auto; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chip-tail { -ms-flex: none; flex: none; white-space: pre; }
 .composer-bar .chip { -ms-flex: 0 1 auto; flex: 0 1 auto; min-width: 0; }
-.composer-bar .icon-btn, .composer-bar .send-btn, .chip .icon { -ms-flex: none; flex: none; }
+.composer-bar .icon-btn, .composer-bar .chip-effort, .chip .icon { -ms-flex: none; flex: none; }
 .chip.perm-danger-full-access { border-color: var(--danger); color: var(--danger); }
 .chip.perm-read-only { border-color: var(--success); color: var(--success); }
 .chips-wrap { display: -ms-flexbox; display: flex; -ms-flex-wrap: wrap; flex-wrap: wrap; margin-bottom: 8px; }
@@ -304,8 +303,12 @@ input[type=range] { width: 100%; }
 .attach-thumb img { width: 56px; height: 56px; object-fit: cover; }
 .attach-x { position: absolute; top: -2px; right: -2px; width: 20px; height: 20px; background: var(--danger); color: #fff; font-size: 14px; line-height: 18px; }
 .composer { padding: 6px 8px 4px; }
-.composer-input { display: block; width: 100%; min-height: 40px; max-height: 150px; resize: none; padding: 8px 10px; border: 2px solid var(--border); background: var(--bg-input); color: var(--text); outline: none; overflow-y: auto; line-height: 1.4; }
-.composer-input:focus { border-color: var(--accent); }
+.composer-row { position: relative; display: -ms-flexbox; display: flex; -ms-flex-align: end; align-items: flex-end; min-height: 44px; background: var(--bg-input); }
+/* the border around the text and its buttons; it follows the text field's focus */
+.composer-frame { position: absolute; top: 0; left: 0; right: 0; bottom: 0; border: 2px solid var(--border); pointer-events: none; }
+.composer-input:focus ~ .composer-frame { border-color: var(--accent); }
+.composer-row .icon-btn, .composer-row .send-btn { -ms-flex: none; flex: none; width: 36px; height: 36px; margin: 0 4px 4px 0; }
+.composer-input { display: block; -ms-flex: 1 1 0%; flex: 1 1 0%; min-width: 0; min-height: 40px; max-height: 150px; resize: none; margin: 2px 0 2px 2px; padding: 9px 6px 9px 10px; border: 0; background: transparent; color: var(--text); outline: none; overflow-y: auto; line-height: 1.4; }
 .composer-bar { display: -ms-flexbox; display: flex; -ms-flex-align: center; align-items: center; margin-top: 4px; overflow: hidden; }
 .send-btn { width: 40px; height: 40px; -ms-flex: 0 0 40px; flex: 0 0 40px; background: var(--accent); color: #fff; display: -ms-flexbox; display: flex; -ms-flex-align: center; align-items: center; -ms-flex-pack: center; justify-content: center; }
 .send-btn.disabled { background: var(--bg-elev2); color: var(--text-3); }
@@ -390,3 +393,9 @@ input, textarea, .select-free, .fatal { -ms-user-select: text; -webkit-user-sele
 .select-bar .btn { -ms-flex: 1 1 0%; flex: 1 1 0%; min-height: 42px; }
 .select-bar .btn + .btn { margin-left: 8px; }
 .md-chunk > *:first-child { margin-top: 0.35em; }
+
+/* ---------------------------------------------------------------- voice */
+.mic-btn { -ms-touch-action: none; touch-action: none; }
+.mic-btn.mic-starting, .mic-btn.mic-working { color: var(--text-3); }
+.mic-btn.mic-listening { color: #fff; background: var(--danger); border-radius: 50%; animation: mic-breathe 1.4s ease-in-out infinite; }
+@keyframes mic-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }

@@ -1,0 +1,43 @@
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body {
+  display: flex; flex-direction: column; overflow: hidden;
+  background: #101318; color: #f1f3f7;
+  font: 16px/1.5 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  -ms-user-select: none; user-select: none; -ms-content-zooming: none;
+}
+header { padding: 14px 16px 10px; }
+h1 { font-size: 22px; font-weight: 600; line-height: 1.3; }
+#status { color: #a4adbd; font-size: 13px; min-height: 20px; }
+#status.error { color: #ff9d8a; }
+
+main { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px; -ms-overflow-style: -ms-autohiding-scrollbar; }
+#read { display: flex; align-items: center; padding: 6px 0 14px; }
+#read p { flex: 1; font-size: 18px; line-height: 1.4; margin-right: 12px; }
+#read small { display: block; color: #a4adbd; font-size: 13px; }
+#next { height: 44px; padding: 0 12px; font-size: 14px; }
+
+.take { padding: 12px 0; border-top: 1px solid #262c37; }
+.take p { font-size: 18px; word-wrap: break-word; -ms-user-select: text; user-select: text; }
+.take p + small, .take .live + small { display: block; }
+.take small { color: #a4adbd; font-size: 13px; }
+.take small + p { margin-top: 10px; }
+.take .live { color: #c6cedb; }
+.take .bad { color: #ff9d8a; }
+
+footer { padding: 10px 16px 14px; background: #171b23; }
+button {
+  font: inherit; color: #f1f3f7; background: #262c37; border: 0; border-radius: 6px;
+  touch-action: manipulation;
+}
+button:active { background: #323a48; }
+button:disabled { opacity: .45; }
+#models { display: flex; margin-bottom: 10px; background: #262c37; border-radius: 6px; padding: 3px; }
+#models button { flex: 1; height: 40px; font-size: 15px; border-radius: 4px; color: #a4adbd; background: none; }
+#models button[aria-checked="true"] { background: #3d4657; color: #fff; }
+#talk {
+  display: block; width: 100%; height: 76px; font-size: 20px; font-weight: 600;
+  background: #4d6bfe; color: #fff; touch-action: none;
+}
+#talk.on { background: #d9483b; }
+#bench { display: block; width: 100%; height: 40px; margin-top: 8px; font-size: 14px; background: none; color: #a4adbd; }

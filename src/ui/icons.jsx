@@ -4,6 +4,7 @@ import { BRAND_BLUE, WHALE, whaleTransform } from './brand.js'
 // 24×24 stroke icons drawn for this app (no third-party icon assets).
 const P = {
   add: 'M12 5v14M5 12h14',
+  mic: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM6 11v1a6 6 0 0012 0v-1M12 18v3M9 21h6',
   send: 'M4 12l16-8-6 16-2-7-8-1z',
   stop: 'M7 7h10v10H7z',
   settings: 'M12 15.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM19.4 13a7.6 7.6 0 000-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 00-1.7-1L15 3.5h-4l-.4 2.5a7.6 7.6 0 00-1.7 1l-2.4-1-2 3.4L6.6 11a7.6 7.6 0 000 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 001.7 1l.3 2.5h4l.4-2.5a7.6 7.6 0 001.7-1l2.4 1 2-3.4z',

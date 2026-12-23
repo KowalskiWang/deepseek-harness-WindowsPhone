@@ -8,7 +8,7 @@
     "build": "node scripts/build.mjs",
     "build:icons": "node scripts/make-icons.mjs",
     "check:es5": "node scripts/check-es5.mjs",
-    "test": "node --test tests/core.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/voice.test.mjs",
     "gateway": "node gateway/server.mjs",
     "package:appx": "sh scripts/package-appx.sh",
     "test:live": "node tests/live-llm.mjs && node tests/live-agent.mjs tools && node tests/live-compaction.mjs",

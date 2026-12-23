@@ -1,0 +1,119 @@
+--- a/src/cpu.cpp
++++ b/src/cpu.cpp
+@@ -137,7 +137,7 @@
+ #include <immintrin.h>
+ #endif
+ 
+-#if (defined _WIN32 && (__aarch64__ || __arm__)) || ((defined __ANDROID__ || defined __linux__) && __riscv)
++#if (defined _WIN32 && __aarch64__) || ((defined __ANDROID__ || defined __linux__) && __riscv)
+ #define RUAPU_IMPLEMENTATION
+ #include "ruapu.h"
+ #endif
+@@ -989,7 +989,7 @@
+     int count = 0;
+ #if defined _WIN32
+     typedef BOOL(WINAPI * LPFN_GLPI)(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, PDWORD);
+-    LPFN_GLPI glpi = (LPFN_GLPI)GetProcAddress(GetModuleHandle(TEXT("kernel32")), "GetLogicalProcessorInformation");
++    LPFN_GLPI glpi = (LPFN_GLPI)GetLogicalProcessorInformation;
+     if (glpi == NULL)
+     {
+         NCNN_LOGE("GetLogicalProcessorInformation is not supported");
+@@ -1232,7 +1232,7 @@
+     int size = 0;
+ #if defined _WIN32
+     typedef BOOL(WINAPI * LPFN_GLPI)(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, PDWORD);
+-    LPFN_GLPI glpi = (LPFN_GLPI)GetProcAddress(GetModuleHandle(TEXT("kernel32")), "GetLogicalProcessorInformation");
++    LPFN_GLPI glpi = (LPFN_GLPI)GetLogicalProcessorInformation;
+     if (glpi != NULL)
+     {
+         DWORD return_length = 0;
+@@ -1302,7 +1302,7 @@
+     int size = 0;
+ #if defined _WIN32
+     typedef BOOL(WINAPI * LPFN_GLPI)(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, PDWORD);
+-    LPFN_GLPI glpi = (LPFN_GLPI)GetProcAddress(GetModuleHandle(TEXT("kernel32")), "GetLogicalProcessorInformation");
++    LPFN_GLPI glpi = (LPFN_GLPI)GetLogicalProcessorInformation;
+     if (glpi != NULL)
+     {
+         DWORD return_length = 0;
+@@ -1353,7 +1353,7 @@
+     ncnn::CpuSet smt_cpu_mask;
+ 
+     typedef BOOL(WINAPI * LPFN_GLPI)(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION, PDWORD);
+-    LPFN_GLPI glpi = (LPFN_GLPI)GetProcAddress(GetModuleHandle(TEXT("kernel32")), "GetLogicalProcessorInformation");
++    LPFN_GLPI glpi = (LPFN_GLPI)GetLogicalProcessorInformation;
+     if (glpi == NULL)
+     {
+         NCNN_LOGE("GetLogicalProcessorInformation is not supported");
+@@ -1402,7 +1402,7 @@
+         ULONG CurrentIdleState;
+     } PROCESSOR_POWER_INFORMATION, *PPROCESSOR_POWER_INFORMATION;
+ 
+-    HMODULE powrprof = LoadLibrary(TEXT("powrprof.dll"));
++    HMODULE powrprof = GetModuleHandle(TEXT("powrprof.dll")) /* store apps cannot load system dlls */;
+ 
+     typedef LONG(WINAPI * LPFN_CNPI)(POWER_INFORMATION_LEVEL, PVOID, ULONG, PVOID, ULONG);
+     LPFN_CNPI cnpi = (LPFN_CNPI)GetProcAddress(powrprof, "CallNtPowerInformation");
+@@ -1620,7 +1620,7 @@
+ #if _WIN32_WINNT >= _WIN32_WINNT_WIN7 // win7
+ 
+     // Load GetLogicalProcessorInformationEx
+-    HMODULE kernel32 = LoadLibrary(TEXT("kernel32.dll"));
++    HMODULE kernel32 = GetModuleHandle(TEXT("kernel32.dll")) /* store apps cannot load system dlls */;
+     if (!kernel32)
+     {
+         NCNN_LOGE("LoadLibrary kernel32.dll failed");
+@@ -2151,7 +2151,7 @@
+     g_powersave = 0;
+     initialize_cpu_thread_affinity_mask(g_cpu_affinity_mask_all, g_cpu_affinity_mask_little, g_cpu_affinity_mask_big);
+ 
+-#if (defined _WIN32 && (__aarch64__ || __arm__)) || ((defined __ANDROID__ || defined __linux__) && __riscv)
++#if (defined _WIN32 && __aarch64__) || ((defined __ANDROID__ || defined __linux__) && __riscv)
+     if (!is_being_debugged())
+     {
+         ruapu_init();
+@@ -2172,9 +2172,9 @@
+     g_cpu_support_arm_svei8mm = ruapu_supports("svei8mm");
+     g_cpu_support_arm_svef32mm = ruapu_supports("svef32mm");
+ #elif __arm__
+-    g_cpu_support_arm_edsp = ruapu_supports("edsp");
++    g_cpu_support_arm_edsp = 1; // Lumia 950: Cortex-A53/A57, no illegal-instruction probing
+     g_cpu_support_arm_neon = 1; // all modern windows arm devices have neon
+-    g_cpu_support_arm_vfpv4 = ruapu_supports("vfpv4");
++    g_cpu_support_arm_vfpv4 = 1;
+ #endif // __aarch64__ || __arm__
+ #elif defined __ANDROID__ || defined __linux__
+     g_hwcaps = get_elf_hwcap(AT_HWCAP);
+--- a/src/simpleomp.cpp
++++ b/src/simpleomp.cpp
+@@ -13,6 +13,7 @@
+ #include <string.h>
+ #include <stdint.h>
+ #include <stdarg.h>
++#include <mutex>
+ 
+ #if __clang__
+ extern "C" typedef void (*kmpc_micro)(int32_t* gtid, int32_t* tid, ...);
+@@ -199,11 +200,11 @@
+ 
+     void try_init()
+     {
+-        pthread_once(&is_initialized, init_g_kmp_global);
++        std::call_once(is_initialized, init_g_kmp_global);
+     }
+ 
+ public:
+-    static pthread_once_t is_initialized;
++    static std::once_flag is_initialized;
+ 
+     void init()
+     {
+@@ -277,7 +278,7 @@
+ 
+ } // namespace ncnn
+ 
+-pthread_once_t ncnn::KMPGlobal::is_initialized = PTHREAD_ONCE_INIT;
++std::once_flag ncnn::KMPGlobal::is_initialized;
+ 
+ static ncnn::KMPGlobal g_kmp_global;
+ 

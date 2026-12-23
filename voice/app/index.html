@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>语音测试</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>语音测试</h1>
+  <p id="status">正在加载模型…</p>
+</header>
+<main id="log">
+  <div id="read">
+    <p><small>可以照着读：</small><span id="prompt"></span></p>
+    <button id="next" type="button">换一句</button>
+  </div>
+</main>
+<footer>
+  <div id="models" role="radiogroup" aria-label="边说边识别用的模型">
+    <button type="button" role="radio" data-model="zh-en">中英双语</button>
+    <button type="button" role="radio" data-model="zh">纯中文</button>
+  </div>
+  <button id="talk" type="button" disabled>按住说话</button>
+  <button id="bench" type="button" disabled>跑一遍自带录音</button>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

@@ -50,7 +50,8 @@ done
 COUNT=$(($(wc -l < "$MAP") - 1))
 
 mkdir -p dist/package
-OUT="dist/package/DSHMobile_${APPX_VERSION}_neutral$SUFFIX.appx"
+ARCH=$(sed -n 's/.*ProcessorArchitecture="\([a-z0-9]*\)".*/\1/p' dist/appx/AppxManifest.xml | head -1)
+OUT="dist/package/DSHMobile_${APPX_VERSION}_${ARCH:-neutral}$SUFFIX.appx"
 rm -f "$OUT"
 echo "== packing $COUNT files → $OUT"
 "$APPX" -9 -o "$OUT" -c signing/dsh-mobile.pfx -f "$MAP"

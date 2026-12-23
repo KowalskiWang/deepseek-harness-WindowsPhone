@@ -58,6 +58,9 @@ DSH gateway 0.3.0
 ```bash
 sh scripts/package-appx.sh                    # Windows 10 Mobile
 APPX_TARGET=wp81 sh scripts/package-appx.sh   # Windows Phone 8.1（文件名带 _wp81）
+# 语音输入：先运行 python3 voice/fetch.py 和 voice/build.sh arm，之后 Windows 10 Mobile 的包
+# 自动带上识别引擎和模型（ARM 包，约 49 MB）；APPX_VOICE=0 打不带语音的小包。
+# 想让识别认得更多词：改 voice/words.txt（一行一个词），再重新打包。
 ```
 
 产物：

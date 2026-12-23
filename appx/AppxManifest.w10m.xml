@@ -2,7 +2,7 @@
 <!-- Windows 10 Mobile package (UWP app model). Same identity and phone product id as the
      Windows Phone 8.1 package (AppxManifest.xml), so it installs over it and keeps the app's data. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap mp rescap">
-  <Identity Name="DSHMobile.Lumia" Publisher="CN=DSH Mobile" Version="__VERSION__" ProcessorArchitecture="neutral" />
+  <Identity Name="DSHMobile.Lumia" Publisher="CN=DSH Mobile" Version="__VERSION__" ProcessorArchitecture="__ARCH__" />
   <mp:PhoneIdentity PhoneProductId="68a126fb-e3eb-4377-ac1b-65312097efdb" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
     <DisplayName>DSH Mobile</DisplayName>
@@ -39,5 +39,5 @@
     <uap:Capability Name="videosLibrary" />
     <uap:Capability Name="picturesLibrary" />
     <rescap:Capability Name="extendedExecutionBackgroundAudio" />
-  </Capabilities>
-</Package>
+__VOICE_CAPABILITIES__  </Capabilities>
+__VOICE_EXTENSIONS__</Package>

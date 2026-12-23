@@ -11,6 +11,7 @@ import commonjs from '@rollup/plugin-commonjs'
 import terser from '@rollup/plugin-terser'
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { WHALE, whaleTransform } from '../src/ui/brand.js'
@@ -23,6 +24,12 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 // background tasks) or wp81 (Windows Phone 8.1, whose installer accepts only the old manifest).
 const APPX_TARGET = process.env.APPX_TARGET || 'w10m'
 if (!['w10m', 'wp81'].includes(APPX_TARGET)) throw new Error('APPX_TARGET must be w10m or wp81')
+// Speech recognition on the phone (voice/): the Windows 10 Mobile package becomes an ARM
+// one when the engine and the model are there. APPX_VOICE=0 leaves them out, 1 insists.
+const VOICE_ENGINE = path.join(root, 'voice/build/arm')
+const VOICE_MODEL = path.join(root, 'voice/downloads/model-zh-en-small')
+const VOICE = APPX_TARGET === 'w10m' && process.env.APPX_VOICE !== '0' && fs.existsSync(path.join(VOICE_ENGINE, 'Voice.dll')) && fs.existsSync(VOICE_MODEL)
+if (process.env.APPX_VOICE === '1' && !VOICE) throw new Error('APPX_VOICE=1 needs voice/build/arm/Voice.dll and the model: run voice/fetch.py and voice/build.sh arm')
 const BUILD_ID = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
 
 // polyfills: 'usage' injects only what the bundle's own code uses (the app);
@@ -99,6 +106,7 @@ async function bundle(input, outFile, globals = {}) {
     commonjs(),
     patchSval(),
     babelPlugin(globals.polyfills),
+    { name: 'text', transform: (code, id) => (id.endsWith('.txt') ? { code: 'export default ' + JSON.stringify(code), map: null } : null) },
   ]
   if (!dev) plugins.push(terser({ ecma: 5, safari10: false, ie8: false, format: { comments: false }, compress: { passes: 2 } }))
   const build = await rollup({
@@ -159,6 +167,19 @@ function buildThemes(outDir) {
   }
 }
 
+/** The recogniser, its metadata, the model, and a sentence for the self-test. */
+function addVoice(appx) {
+  for (const f of ['Voice.dll', 'Voice.winmd']) fs.copyFileSync(path.join(VOICE_ENGINE, f), path.join(appx, f))
+  const dir = path.join(appx, 'models/zh-en')
+  mkdirp(dir)
+  fs.copyFileSync(path.join(VOICE_MODEL, 'tokens.txt'), path.join(dir, 'tokens.txt'))
+  for (const part of ['encoder', 'decoder', 'joiner']) {
+    for (const ext of ['param', 'bin']) fs.copyFileSync(path.join(VOICE_MODEL, `${part}_jit_trace-pnnx.ncnn.${ext}`), path.join(dir, part + '.' + ext))
+  }
+  execFileSync('python3', [path.join(root, 'voice/words.py'), VOICE_MODEL, path.join(dir, 'hotwords.txt')], { stdio: 'inherit' })
+  fs.copyFileSync(path.join(root, 'voice/app/wavs/wake.wav'), path.join(appx, 'models/wake.wav'))
+}
+
 async function main() {
   const t0 = Date.now()
   const web = path.join(root, 'dist/web')
@@ -184,7 +205,11 @@ async function main() {
   fs.writeFileSync(path.join(appx, 'index.html'), html)
   const manifest = fs.readFileSync(path.join(root, APPX_TARGET === 'wp81' ? 'appx/AppxManifest.xml' : 'appx/AppxManifest.w10m.xml'), 'utf8')
     .replace(/__VERSION__/g, toAppxVersion(pkg.version))
+    .replace('__ARCH__', VOICE ? 'arm' : 'neutral')
+    .replace('__VOICE_CAPABILITIES__', VOICE ? '    <rescap:Capability Name="backgroundMediaRecording" />\n    <DeviceCapability Name="microphone" />\n' : '')
+    .replace('__VOICE_EXTENSIONS__', VOICE ? '  <Extensions>\n    <Extension Category="windows.activatableClass.inProcessServer">\n      <InProcessServer>\n        <Path>Voice.dll</Path>\n        <ActivatableClass ActivatableClassId="Voice.Engine" ThreadingModel="both" />\n      </InProcessServer>\n    </Extension>\n  </Extensions>\n' : '')
   fs.writeFileSync(path.join(appx, 'AppxManifest.xml'), manifest)
+  if (VOICE) addVoice(appx)
   copyDir(path.join(root, 'assets/tiles'), path.join(appx, 'images'))
   // web-only files (pinned-site tiles, AppCache) do not belong in the package
   rmrf(path.join(appx, 'browserconfig.xml'))
@@ -208,7 +233,7 @@ async function main() {
   ].join('\n'))
 
   const size = f => (fs.statSync(path.join(web, f)).size / 1024).toFixed(1) + ' KiB'
-  console.log(`built ${dev ? 'dev' : 'prod'} ${BUILD_ID} in ${Date.now() - t0} ms — app.js ${size('js/app.js')}, worker ${size('js/sandbox-worker.js')}`)
+  console.log(`built ${dev ? 'dev' : 'prod'} ${BUILD_ID} in ${Date.now() - t0} ms ${VOICE ? 'with voice ' : ''}— app.js ${size('js/app.js')}, worker ${size('js/sandbox-worker.js')}`)
 }
 
 function toAppxVersion(v) {

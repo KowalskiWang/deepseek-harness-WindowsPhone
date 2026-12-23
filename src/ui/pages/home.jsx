@@ -3,9 +3,8 @@ import { useState, useEffect } from 'preact/hooks'
 import { Icon, Logo } from '../icons.jsx'
 import { t } from '../i18n.js'
 import { ui, navigate, menu, prompt, confirm, toast, dialog, closeOverlay, useRuntime } from '../store.js'
-import { AppBar, ListItem, Empty, relTime, copyText, Button, registerOverlay, Select, Field, Spinner, RAW } from '../components.jsx'
-import { basename } from '../../core/paths.js'
-import { clip, createAbort } from '../../core/util.js'
+import { AppBar, ListItem, Empty, relTime, copyText, Button, registerOverlay, Select, Field } from '../components.jsx'
+import { clip } from '../../core/util.js'
 
 export function wsName(ws) {
   if (!ws) return t('ungrouped')
@@ -87,7 +86,24 @@ function SessionRow({ meta }) {
   )
 }
 
-function Group({ ws, items, view }) {
+/** The head of a group that is not a workspace. */
+function PlainHead({ icon, name, onClick }) {
+  return <div className="group-head" onClick={onClick}><Icon name={icon} size={16} /><span className="group-name">{name}</span></div>
+}
+
+/** Archives the spoken tasks that are over: not running, not waiting for the user, not pinned. */
+async function voiceMenu(items) {
+  const rt = ui.rt
+  const done = () => items.filter(m => !m.archived && !m.pinned && (!m.status || m.status === 'idle' || m.status === 'failed'))
+  const v = await menu(t('voiceTasks'), [{ label: t('archiveIdle'), icon: 'archive', value: 'archive', disabled: !done().length }])
+  if (v !== 'archive') return
+  const over = done() // one may have started meanwhile
+  const set = archived => { for (const m of over) rt.sessions.updateMeta(m.id, { archived }) }
+  set(true)
+  toast(t('archivedN', { n: over.length }), { action: t('undo'), onAction: () => set(false) })
+}
+
+function Group({ ws, items, view, kind }) {
   const [shown, setShown] = useState(5)
   const rt = ui.rt
   const onMenu = async () => {
@@ -105,7 +121,7 @@ function Group({ ws, items, view }) {
   }
   return (
     <div className="group">
-      {view.groupBy === 'workspace' ? (
+      {kind ? <PlainHead icon={kind === 'voice' ? 'mic' : 'clock'} name={t(kind === 'voice' ? 'voiceTasks' : 'otherSessions')} onClick={kind === 'voice' ? () => voiceMenu(items) : undefined} /> : view.groupBy === 'workspace' ? (
         <div className="group-head" onClick={onMenu}>
           <Icon name="folder" size={16} /><span className="group-name">{wsName(ws)}</span>
           {ws && ws.kind === 'device' ? <span className="badge">SD</span> : null}
@@ -148,13 +164,18 @@ export function HomePage() {
   list.sort((a, b) => (b.pinned - a.pinned) || ((b[key] || 0) - (a[key] || 0)))
 
   const groups = []
+  const spoken = query ? [] : list.filter(m => m.voice)
+  if (spoken.length) {
+    groups.push({ ws: null, items: spoken, kind: 'voice' })
+    list = list.filter(m => !m.voice)
+  }
   if (view.groupBy === 'workspace' && !query) {
     const byWs = {}
     for (const m of list) (byWs[m.workspaceId || ''] || (byWs[m.workspaceId || ''] = [])).push(m)
     const wss = rt.workspaces.list().slice().sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0))
     for (const ws of wss) groups.push({ ws, items: byWs[ws.id] || [] })
     if (byWs['']) groups.push({ ws: null, items: byWs[''] })
-  } else groups.push({ ws: null, items: list })
+  } else groups.push({ ws: null, items: list, kind: spoken.length ? 'other' : null })
 
   const needsKey = !rt.hasUsableModel()
 
@@ -163,7 +184,6 @@ export function HomePage() {
       <div className="page-header">
         <div className="brand" onClick={() => startNewSession()}><Logo size={26} /><span className="brand-name">DSH</span><span className="badge">{t('preview')}</span></div>
         <div className="page-actions">
-          <button className="icon-btn" aria-label={t('directDownload')} onClick={() => dialog('directDownload', {})}><Icon name="download" size={22} /></button>
           <button className="icon-btn" onClick={() => setQuery(query === null ? '' : null)} aria-label={t('searchSessions')}><Icon name="search" size={22} /></button>
         </div>
       </div>
@@ -181,8 +201,8 @@ export function HomePage() {
             <Button kind="primary" icon="add" onClick={() => startNewSession()}>{t('newSession')}</Button>
           </div>
         ) : null}
-        {query !== null && !list.length ? <Empty icon="search" text={t('noMatches')} /> : null}
-        {groups.map((g, i) => (g.items.length || (view.groupBy === 'workspace' && !query)) ? <Group key={(g.ws && g.ws.id) || 'none' + i} ws={g.ws} items={g.items} view={view} /> : null)}
+        {query !== null && !groups.some(g => g.items.length) ? <Empty icon="search" text={t('noMatches')} /> : null}
+        {groups.map(g => (g.items.length || (view.groupBy === 'workspace' && !query)) ? <Group key={(g.ws && g.ws.id) || g.kind || 'none'} ws={g.ws} items={g.items} view={view} kind={g.kind} /> : null)}
       </div>
       <AppBar
         buttons={[
@@ -261,63 +281,3 @@ function WorkspacesDialog({ o }) {
   )
 }
 registerOverlay('workspaces', WorkspacesDialog)
-
-function DirectDownload({ o }) {
-  const [url, setUrl] = useState('')
-  const [filename, setFilename] = useState('')
-  const [transfer, setTransfer] = useState(null)
-  const [error, setError] = useState('')
-  const [saved, setSaved] = useState(null)
-  const start = async () => {
-    if (transfer || !url.trim()) return
-    const ctl = createAbort()
-    o.dismissable = false
-    setTransfer(ctl)
-    setError('')
-    try {
-      const result = await ui.rt.downloadDirect(url, filename, ctl.signal)
-      setSaved(result)
-    } catch (e) {
-      if (!ctl.signal.aborted) setError(e.code === 'EEXIST' ? t('downloadConflict') : e.code === 'DOWNLOAD_HTML' ? t('downloadPage') : e.message)
-    } finally {
-      o.dismissable = true
-      setTransfer(null)
-    }
-  }
-  const close = () => closeOverlay(o)
-  const open = async () => {
-    try {
-      if (ui.platform.openFile) {
-        await ui.platform.openFile(saved.path)
-      } else {
-        const bytes = await ui.rt.vfs.readBytes(saved.path)
-        const file = await ui.platform.saveFile(basename(saved.path), bytes, 'application/octet-stream')
-        if (!file) { toast(t('exportDone', { path: saved.path })); close(); return }
-      }
-      close()
-    } catch (e) { toast(e.message, { kind: 'error' }) }
-  }
-  return (
-    <div className="dialog">
-      <div className="dialog-title">{saved ? t('downloadSaved') : t('directDownload')}</div>
-      {saved ? <div className="dialog-body" style={{ wordWrap: 'break-word' }}>{saved.devicePath || saved.path}{'\n'}{saved.size} B</div> : (
-        <div>
-          <Field label={t('directUrl')} hint={t('directHint')}>
-            <input className="input" {...RAW} type="url" placeholder="https://…" value={url} disabled={!!transfer} onInput={e => setUrl(e.target.value)} />
-          </Field>
-          <Field label={t('downloadAs')} hint={t('downloadAsHint')}>
-            <input className="input" {...RAW} placeholder="video.mp4" value={filename} disabled={!!transfer} onInput={e => setFilename(e.target.value)} />
-          </Field>
-          {error && <div className="err small" role="alert">{error}</div>}
-          {transfer && <div role="status"><Spinner /> {t('downloading')}</div>}
-        </div>
-      )}
-      <div className="dialog-buttons">
-        <Button onClick={() => transfer ? transfer.abort('cancel') : close()}>{saved ? t('close') : t('cancel')}</Button>
-        {saved ? <Button kind="primary" onClick={open}>{t(ui.platform.openFile ? 'openInApp' : 'save')}</Button>
-          : <Button kind="primary" disabled={!!transfer || !url.trim()} onClick={start}>{t('tv_download')}</Button>}
-      </div>
-    </div>
-  )
-}
-registerOverlay('directDownload', DirectDownload)

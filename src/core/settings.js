@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
   code: { timeoutMs: 120000 },
   mcp: { servers: [] },
   skills: { customDirs: [] },
+  voice: { wake: false, sessionId: null }, // wake: listen for the wake word; sessionId: the last spoken task's
   sessionList: { groupBy: 'workspace', orderBy: 'updated', filter: 'hide-archived' },
 }
 

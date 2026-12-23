@@ -4,6 +4,7 @@ import { Icon } from './icons.jsx'
 import { t } from './i18n.js'
 import { ui, menu, confirm, toast, dialog, closeOverlay } from './store.js'
 import { Button, useLongPress, fmtTokens, registerOverlay } from './components.jsx'
+import { MicButton, dropDictation } from './voice.jsx'
 import { Markdown } from './markdown.jsx'
 import { COMMANDS, fuzzyScore } from '../core/commands.js'
 import { PERMISSION_PRESETS } from '../core/agent.js'
@@ -26,6 +27,20 @@ export async function pickPermission(agent) {
 
 export function effortLabel(e) { const k = 'effort_' + e; const s = t(k); return s === k ? e : s }
 
+function effortMenu(rt, provider, model, current) {
+  const def = rt.llm.defaultEffort(provider, model.id)
+  return menu(t('effort'), model.efforts.map(e => ({ label: effortLabel(e) + (e === def ? ' · ' + t('effortDefault') : ''), value: e, checked: e === current })))
+}
+
+/** How hard the model thinks in this conversation; like the model, new conversations start with the last choice. */
+async function pickEffort(rt, agent, route) {
+  const effort = await effortMenu(rt, route.provider.id, route.model, route.effort)
+  if (!effort || effort === route.effort) return
+  const sel = { provider: route.provider.id, model: route.model.id, effort }
+  agent.setSelection(sel)
+  rt.settings.update({ models: { defaultSelection: sel } })
+}
+
 export async function pickModel(rt, current, opts = {}) {
   const items = []
   for (const p of rt.llm.providers()) {
@@ -40,10 +55,8 @@ export async function pickModel(rt, current, opts = {}) {
   const info = rt.llm.findModel(provider, model)
   let effort
   if (info && info.efforts && info.efforts.length) {
-    const def = rt.llm.defaultEffort(provider, model)
-    const cur = current && current.provider === provider && current.model === model ? current.effort : def
-    effort = await menu(t('effort'), info.efforts.map(e => ({ label: effortLabel(e) + (e === def ? ' · ' + t('effortDefault') : ''), value: e, checked: e === cur })))
-    if (!effort) effort = cur
+    const cur = current && current.provider === provider && current.model === model && current.effort || rt.llm.defaultEffort(provider, model)
+    effort = await effortMenu(rt, provider, info, cur) || cur
   }
   const sel = { provider, model, effort }
   if (!opts.noDefault) rt.settings.update({ models: { defaultSelection: sel } })
@@ -213,7 +226,6 @@ export function Composer({ agent, onOpenModel }) {
 
   let route = null
   try { route = rt.llm.resolve(agent.selection()) } catch (e) { route = null }
-  const sel = agent.selection()
   const modelInfo = route ? route.model : null
   const supportsImages = !!(modelInfo && modelInfo.input && modelInfo.input.indexOf('image') >= 0)
 
@@ -221,7 +233,7 @@ export function Composer({ agent, onOpenModel }) {
     const el = ref.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 150) + 'px'
+    el.style.height = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, 150) + 'px'
   }
   useEffect(autosize, [text])
   useEffect(() => { ui.emit('draft') }, [text])
@@ -272,6 +284,7 @@ export function Composer({ agent, onOpenModel }) {
   const composing = useRef(false)
   const onInput = (e) => {
     const v = e.target.value
+    dropDictation()
     setText(v)
     if (!composing.current) updateMenus(v)
   }
@@ -317,6 +330,7 @@ export function Composer({ agent, onOpenModel }) {
   const doSend = async (mode) => {
     if (!text.trim() && !images.length) return
     if (!route) { toast(t('modelSelectionMissing'), { kind: 'warn' }); onOpenModel(); return }
+    dropDictation()
     const payload = { text, images, mode: mode || (agent.running ? settings.busySend : 'queue') }
     setText('')
     setImages([])
@@ -385,9 +399,18 @@ export function Composer({ agent, onOpenModel }) {
         </div>
       ) : null}
       <div className="composer">
-        <textarea ref={ref} className="composer-input" rows={1} value={text} onInput={onInput} onKeyDown={onKeyDown}
-          onCompositionStart={() => { composing.current = true }} onCompositionEnd={onCompositionEnd}
-          placeholder={planMode ? t('planPlaceholder') : t('composerPlaceholder')} />
+        <div className="composer-row">
+          <textarea ref={ref} className="composer-input" rows={1} value={text} onInput={onInput} onKeyDown={onKeyDown}
+            onCompositionStart={() => { composing.current = true }} onCompositionEnd={onCompositionEnd}
+            placeholder={planMode ? t('planPlaceholder') : t('composerPlaceholder')} />
+          <span className="composer-frame" />
+          <MicButton value={text} onChange={setText} />
+          {running && empty
+            ? <button className="send-btn stop" onClick={() => agent.cancel('user')} aria-label={t('stop')}><Icon name="stop" size={18} /></button>
+            : <button className={'send-btn' + (empty ? ' disabled' : '')} {...sendPress} onClick={sendClick} aria-label={running ? t(settings.busySend) : t('send')}>
+              <Icon name={running ? (settings.busySend === 'steer' ? 'bolt' : 'clock') : 'send'} size={18} />
+            </button>}
+        </div>
         <div className="composer-bar">
           <button className="icon-btn" aria-label={t('addFilesOrCommands')} onClick={async () => {
             const v = await menu(t('addFilesOrCommands'), [
@@ -407,13 +430,9 @@ export function Composer({ agent, onOpenModel }) {
           }}><Icon name="add" size={20} /></button>
           <button className={'chip perm-' + perm} onClick={() => pickPermission(agent)}><Icon name="shield" size={13} /><span className="chip-text">{t(PERM_LABEL[perm])}</span></button>
           {planMode ? <button className="chip chip-accent" onClick={() => agent.setPlanMode(false, 'user')}><Icon name="plan" size={13} />{t('plan')} ×</button> : null}
-          <button className="chip chip-model" onClick={onOpenModel}><span className="chip-text">{modelInfo ? (modelInfo.name || modelInfo.id).replace(/^DeepSeek-/, '') : t('selectModel')}</span>{sel && sel.effort && modelInfo && modelInfo.efforts && modelInfo.efforts.length ? <span className="chip-tail">{' · ' + effortLabel(sel.effort)}</span> : null}</button>
-          <span className="flex1" />
-          {running && empty
-            ? <button className="send-btn stop" onClick={() => agent.cancel('user')} aria-label={t('stop')}><Icon name="stop" size={18} /></button>
-            : <button className={'send-btn' + (empty ? ' disabled' : '')} {...sendPress} onClick={sendClick} aria-label={running ? t(settings.busySend) : t('send')}>
-              <Icon name={running ? (settings.busySend === 'steer' ? 'bolt' : 'clock') : 'send'} size={18} />
-            </button>}
+          <button className="chip chip-model" onClick={onOpenModel}><span className="chip-text">{modelInfo ? (modelInfo.name || modelInfo.id).replace(/^DeepSeek-/, '') : t('selectModel')}</span></button>
+          {route && route.effort && modelInfo.efforts && modelInfo.efforts.length
+            ? <button className="chip chip-effort" aria-label={t('effort')} onClick={() => pickEffort(rt, agent, route)}>{t('effortChip', { e: effortLabel(route.effort) })}</button> : null}
         </div>
       </div>
       {turns ? (

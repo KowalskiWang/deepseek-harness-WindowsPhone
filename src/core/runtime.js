@@ -1,6 +1,6 @@
 // Runtime: wires storage, settings, network, models, sessions, agents, tools,
 // skills, MCP and the scheduler. The UI talks only to this object.
-import { Emitter, shortId, makeError, errorMessage, clone, sleep } from './util.js'
+import { Emitter, shortId, makeError, errorMessage, clone, clip, sleep } from './util.js'
 import { SettingsStore } from './settings.js'
 import { WorkspaceStore } from './workspaces.js'
 import { SessionStore, textOfBlocks } from './session.js'
@@ -214,16 +214,16 @@ export class Runtime extends Emitter {
     agent.on('status', () => this.emit('sessions'))
   }
 
-  /** New Session in a workspace: each workspace reuses one blank session. */
+  /** New Session in a workspace: each workspace reuses one blank session. voice: for a spoken task, always one of its own. */
   async newSession(opts = {}) {
     const ws = this.workspaces.get(opts.workspaceId) || this.workspaces.mostRecent()
     if (!ws) throw makeError('NO_WORKSPACE', 'choose a workspace first')
-    const blank = this.sessions.list().find(m => m.blank && !m.isSubagent && m.workspaceId === ws.id && !m.archived)
+    const blank = !opts.voice && this.sessions.list().find(m => m.blank && !m.voice && !m.isSubagent && m.workspaceId === ws.id && !m.archived)
     if (blank) return this.agentFor(blank.id)
     const s = this.settings.get()
     const session = await this.sessions.create({
       workspaceId: ws.id, cwd: ws.path, preset: opts.preset || s.general.defaultPreset || 'standard',
-      permission: s.general.defaultPermission, model: this.defaultSelection(),
+      permission: s.general.defaultPermission, model: this.defaultSelection(), voice: !!opts.voice,
     })
     this.workspaces.touch(ws.id)
     const agent = new Agent(this, session, {})
@@ -413,6 +413,11 @@ export class Runtime extends Emitter {
   noteFileChanged(agent, path) { this.emit('file-changed', { sessionId: agent.session.id, path }) }
 
   notify(kind, agent, data) {
+    if (kind === 'turn-done' && !data) { // the toast shows how the answer begins, as the tile does
+      const last = agent.session.last('assistant/message')
+      const text = last ? textOfBlocks(last.data.content).replace(/\s+/g, ' ').trim() : ''
+      if (text) data = { text: clip(text, 140) }
+    }
     this.emit('notify', { kind, sessionId: agent.session.id, title: agent.meta.title, data })
     if (this.platform.notify && this.settings.get().general.notifications) {
       try { this.platform.notify(kind, agent, data) } catch (e) { /* toast failures are cosmetic */ }

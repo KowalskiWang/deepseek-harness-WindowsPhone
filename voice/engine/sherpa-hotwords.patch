@@ -1,0 +1,281 @@
+diff --color -ru a/sherpa-ncnn/csrc/modified-beam-search-decoder.cc b/sherpa-ncnn/csrc/modified-beam-search-decoder.cc
+--- a/sherpa-ncnn/csrc/modified-beam-search-decoder.cc	2026-12-23 16:40:10
++++ b/sherpa-ncnn/csrc/modified-beam-search-decoder.cc	2026-12-23 16:40:10
+@@ -20,6 +20,7 @@
+ #include "sherpa-ncnn/csrc/modified-beam-search-decoder.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <utility>
+ #include <vector>
+ 
+@@ -53,68 +54,40 @@
+   r->num_trailing_blanks = hyp.num_trailing_blanks;
+ }
+ 
+-// Compute log_softmax in-place.
+-//
+-// The log_softmax of each row is computed.
+-//
+-// @param in_out A 2-D tensor
+-static void LogSoftmax(ncnn::Mat *in_out) {
+-  int32_t h = in_out->h;
+-  int32_t w = in_out->w;
+-  for (int32_t y = 0; y != h; ++y) {
+-    float *p = in_out->row(y);
+-    LogSoftmax(p, w);
++// The decoder network sees only the last few tokens, so its output is kept for
++// every context met: hypotheses differ in few of them.
++const ncnn::Mat &ModifiedBeamSearchDecoder::RunDecoder(
++    const std::vector<int32_t> &ys) {
++  int32_t context_size = model_->ContextSize();
++  int64_t key = 0;
++  for (auto p = ys.end() - context_size; p != ys.end(); ++p) {
++    key = key << 20 | *p;
+   }
++  auto it = decoder_outs_.find(key);
++  if (it != decoder_outs_.end()) return it->second;
++  if (decoder_outs_.size() >= 1000) decoder_outs_.clear();
++  ncnn::Mat decoder_input(context_size);
++  std::copy(ys.end() - context_size, ys.end(),
++            static_cast<int32_t *>(decoder_input));
++  return decoder_outs_[key] = model_->RunDecoder(decoder_input).clone();
+ }
+ 
+-// The decoder model contains an embedding layer, which only supports
+-// 1-D output.
+-// This is a wrapper to support 2-D decoder output.
+-//
+-// @param model_ The NN model.
+-// @param decoder_input A 2-D tensor of shape (num_active_paths, context_size)
+-// @return Return a 2-D tensor of shape (num_active_paths, decoder_dim)
+-//
+-// TODO(fangjun): Change Embed in ncnn to output 2-d tensors
+-static ncnn::Mat RunDecoder2D(Model *model_, ncnn::Mat decoder_input) {
+-  ncnn::Mat decoder_out;
+-  int32_t h = decoder_input.h;
++// How far (natural log) a hypothesis may be behind the best one. On test
++// recordings nothing changes down to 4, and half of the work is saved.
++static const double kPrune = 4;
+ 
+-  for (int32_t y = 0; y != h; ++y) {
+-    ncnn::Mat decoder_input_t =
+-        ncnn::Mat(decoder_input.w, decoder_input.row(y));
+-
+-    ncnn::Mat tmp = model_->RunDecoder(decoder_input_t);
+-
+-    if (y == 0) {
+-      decoder_out = ncnn::Mat(tmp.w, h);
+-    }
+-
+-    const float *ptr = tmp;
+-    float *out_ptr = decoder_out.row(y);
+-    std::copy(ptr, ptr + tmp.w, out_ptr);
++// log_softmax that leaves out the exponentials that are too small to matter
++static void LogSoftmaxFast(float *p, int32_t n) {
++  float m = *std::max_element(p, p + n);
++  float sum = 0;
++  for (int32_t i = 0; i != n; ++i) {
++    float d = p[i] - m;
++    if (d > -16) sum += std::exp(d);
+   }
+-
+-  return decoder_out;
++  float offset = m + std::log(sum);
++  for (int32_t i = 0; i != n; ++i) p[i] -= offset;
+ }
+ 
+-ncnn::Mat ModifiedBeamSearchDecoder::BuildDecoderInput(
+-    const std::vector<Hypothesis> &hyps) const {
+-  int32_t num_hyps = static_cast<int32_t>(hyps.size());
+-  int32_t context_size = model_->ContextSize();
+-
+-  ncnn::Mat decoder_input(context_size, num_hyps);
+-  auto p = static_cast<int32_t *>(decoder_input);
+-
+-  for (const auto &hyp : hyps) {
+-    const auto &ys = hyp.ys;
+-    std::copy(ys.end() - context_size, ys.end(), p);
+-    p += context_size;
+-  }
+-
+-  return decoder_input;
+-}
+-
+ void ModifiedBeamSearchDecoder::Decode(ncnn::Mat encoder_out,
+                                        DecoderResult *result) {
+   Decode(encoder_out, nullptr, result);
+@@ -122,51 +95,60 @@
+ 
+ void ModifiedBeamSearchDecoder::Decode(ncnn::Mat encoder_out, Stream *s,
+                                        DecoderResult *result) {
+-  int32_t context_size = model_->ContextSize();
+   Hypotheses cur = std::move(result->hyps);
++  std::vector<float> scores;
+   /* encoder_out.w == encoder_out_dim, encoder_out.h == num_frames. */
+   for (int32_t t = 0; t != encoder_out.h; ++t) {
+     std::vector<Hypothesis> prev = cur.GetTopK(num_active_paths_, true);
+-    cur.Clear();
++    ncnn::Mat encoder_out_t(encoder_out.w, encoder_out.row(t));
+ 
+-    ncnn::Mat decoder_input = BuildDecoderInput(prev);
+-    ncnn::Mat decoder_out;
+-    if (t == 0 && prev.size() == 1 && prev[0].ys.size() == context_size &&
+-        !result->decoder_out.empty()) {
+-      // When an endpoint is detected, we keep the decoder_out
+-      decoder_out = result->decoder_out;
+-    } else {
+-      decoder_out = RunDecoder2D(model_, decoder_input);
+-    }
++    // Hypotheses far behind the best one are dropped, and those that end in the
++    // same tokens share the joiner output.
++    double best = prev[0].log_prob;
++    for (const auto &h : prev) best = std::max(best, h.log_prob);
++    prev.erase(std::remove_if(prev.begin(), prev.end(),
++                              [best](const Hypothesis &h) {
++                                return h.log_prob < best - kPrune;
++                              }),
++               prev.end());
+ 
+-    // decoder_out.w == decoder_dim
+-    // decoder_out.h == num_active_paths
+-    ncnn::Mat encoder_out_t(encoder_out.w, 1, encoder_out.row(t));
+-
+-    ncnn::Mat joiner_out = model_->RunJoiner(encoder_out_t, decoder_out);
+-    // joiner_out.w == vocab_size
+-    // joiner_out.h == num_active_paths
+-    LogSoftmax(&joiner_out);
+-
+-    float *p_joiner_out = joiner_out;
+-
+-    for (int32_t i = 0; i != joiner_out.h; ++i) {
+-      float prev_log_prob = prev[i].log_prob;
+-      for (int32_t k = 0; k != joiner_out.w; ++k, ++p_joiner_out) {
+-        *p_joiner_out += prev_log_prob;
++    int32_t context_size = model_->ContextSize();
++    int32_t vocab_size = 0;
++    scores.clear();
++    for (size_t i = 0; i != prev.size(); ++i) {
++      const auto &ys = prev[i].ys;
++      size_t same = 0;
++      while (same != i && !std::equal(ys.end() - context_size, ys.end(),
++                                      prev[same].ys.end() - context_size)) {
++        ++same;
+       }
++      if (same != i) {
++        float d = static_cast<float>(prev[i].log_prob - prev[same].log_prob);
++        size_t from = same * vocab_size;
++        for (int32_t k = 0; k != vocab_size; ++k) {
++          scores.push_back(scores[from + k] + d);
++        }
++        continue;
++      }
++      ncnn::Mat decoder_out = RunDecoder(ys);
++      ncnn::Mat joiner_out = model_->RunJoiner(encoder_out_t, decoder_out);
++      vocab_size = joiner_out.w;
++      float *p = joiner_out.row(0);
++      LogSoftmaxFast(p, vocab_size);
++      for (int32_t k = 0; k != vocab_size; ++k) {
++        scores.push_back(p[k] + prev[i].log_prob);
++      }
+     }
++    cur.Clear();
+ 
+-    auto topk = TopkIndex(static_cast<float *>(joiner_out),
+-                          joiner_out.w * joiner_out.h, num_active_paths_);
++    auto topk = TopkIndex(scores.data(), static_cast<int32_t>(scores.size()),
++                          num_active_paths_);
+ 
+     int32_t frame_offset = result->frame_offset;
+     for (auto i : topk) {
+-      int32_t hyp_index = i / joiner_out.w;
+-      int32_t new_token = i % joiner_out.w;
++      int32_t hyp_index = i / vocab_size;
++      int32_t new_token = i % vocab_size;
+ 
+-      const float *p = joiner_out.row(hyp_index);
+-
+       Hypothesis new_hyp = prev[hyp_index];
+       // const float prev_lm_log_prob = new_hyp.lm_log_prob;
+       float context_score = 0;
+@@ -185,8 +167,8 @@
+       } else {
+         ++new_hyp.num_trailing_blanks;
+       }
+-      // We have already added prev[hyp_index].log_prob to p[new_token]
+-      new_hyp.log_prob = p[new_token] + context_score;
++      // We have already added prev[hyp_index].log_prob to scores[i]
++      new_hyp.log_prob = scores[i] + context_score;
+ 
+       cur.Add(std::move(new_hyp));
+     }
+@@ -195,10 +177,6 @@
+   result->hyps = std::move(cur);
+   result->frame_offset += encoder_out.h;
+   auto hyp = result->hyps.GetMostProbable(true);
+-
+-  // set decoder_out in case of endpointing
+-  ncnn::Mat decoder_input = BuildDecoderInput({hyp});
+-  result->decoder_out = model_->RunDecoder(decoder_input);
+ 
+   result->tokens = std::move(hyp.ys);
+   result->num_trailing_blanks = hyp.num_trailing_blanks;
+diff --color -ru a/sherpa-ncnn/csrc/modified-beam-search-decoder.h b/sherpa-ncnn/csrc/modified-beam-search-decoder.h
+--- a/sherpa-ncnn/csrc/modified-beam-search-decoder.h	2026-12-23 16:40:10
++++ b/sherpa-ncnn/csrc/modified-beam-search-decoder.h	2026-12-23 16:40:10
+@@ -20,6 +20,7 @@
+ #ifndef SHERPA_NCNN_CSRC_MODIFIED_BEAM_SEARCH_DECODER_H_
+ #define SHERPA_NCNN_CSRC_MODIFIED_BEAM_SEARCH_DECODER_H_
+ 
++#include <unordered_map>
+ #include <vector>
+ 
+ #include "mat.h"  // NOLINT
+@@ -43,11 +44,12 @@
+   void Decode(ncnn::Mat encoder_out, Stream *s, DecoderResult *result) override;
+ 
+  private:
+-  ncnn::Mat BuildDecoderInput(const std::vector<Hypothesis> &hyps) const;
++  const ncnn::Mat &RunDecoder(const std::vector<int32_t> &ys);
+ 
+  private:
+   Model *model_;  // not owned
+   int32_t num_active_paths_;
++  std::unordered_map<int64_t, ncnn::Mat> decoder_outs_;
+ };
+ 
+ }  // namespace sherpa_ncnn
+diff --color -ru a/sherpa-ncnn/csrc/recognizer.cc b/sherpa-ncnn/csrc/recognizer.cc
+--- a/sherpa-ncnn/csrc/recognizer.cc	2026-12-23 16:40:10
++++ b/sherpa-ncnn/csrc/recognizer.cc	2026-12-23 16:40:10
+@@ -146,8 +146,11 @@
+     } else {
+       auto r = decoder_->GetEmptyResult();
+ 
+-      auto context_graph =
+-          std::make_shared<ContextGraph>(hotwords_, config_.hotwords_score);
++      if (!context_graph_) {
++        context_graph_ = std::make_shared<ContextGraph>(
++            hotwords_, config_.hotwords_score, boost_scores_);
++      }
++      auto context_graph = context_graph_;
+ 
+       auto stream =
+           std::make_unique<Stream>(config_.feat_config, context_graph);
+@@ -288,6 +291,8 @@
+       float tmp_score = 0.0;  // MUST be 0.0, meaning if no customize score use
+                               // the global one.
+       while (iss >> word) {
++        // SymbolTable keeps the word boundary mark (U+2581) as a space
++        if (word.compare(0, 3, "\xe2\x96\x81") == 0) word.replace(0, 3, " ");
+         if (sym_.contains(word)) {
+           int32_t number = sym_[word];
+           tmp.push_back(number);
+@@ -317,6 +322,7 @@
+   SymbolTable sym_;
+   std::vector<std::vector<int32_t>> hotwords_;
+   std::vector<float> boost_scores_;
++  mutable std::shared_ptr<ContextGraph> context_graph_;
+ };
+ 
+ Recognizer::Recognizer(const RecognizerConfig &config)

@@ -1,0 +1,4 @@
+LIBRARY Voice.dll
+EXPORTS
+  DllGetActivationFactory PRIVATE
+  DllCanUnloadNow PRIVATE

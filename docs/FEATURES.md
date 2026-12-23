@@ -9,7 +9,7 @@
 |---|---|---|
 | DeepSeek 官方路由（Anthropic Messages 协议，`/anthropic/v1/messages`） | ✅ | SSE 解析、thinking 块与 signature 回传（同模型才带签名）、`in-history` 系统提示更新、tool_result 合并规则、推理等级 off/low/high/max → `thinking` + `output_config.effort` |
 | 官方模型列表 `GET /models` 及回退 | ✅ | 5 秒首次等待、10 分钟后台刷新、按 `api_capabilities.anthropic_messages` 等规则筛选，失败回退内置 deepseek-flash / deepseek-v4-pro |
-| 自定义模型 API（OpenAI Chat Completions / Anthropic Messages） | ✅ | Provider ID、Base URL、协议、密钥、获取可用模型、逐模型上下文/输出/图片输入/推理等级映射、`thinkingFormat: deepseek`、`maxTokensField` |
+| 自定义模型 API（OpenAI Chat Completions / Anthropic Messages） | ✅ | Provider ID、Base URL、协议、密钥、获取可用模型、逐模型上下文/输出/图片输入/思考强度映射、`thinkingFormat: deepseek`、`maxTokensField` |
 | 第三方提供商目录 | 🔁 | 预置端点（DeepSeek OpenAI 兼容、Kimi、GLM、Qwen、SiliconFlow、OpenRouter、OpenAI、Anthropic），模型通过“获取可用模型”填充 |
 | 错误分类与重试（AUTH/QUOTA/RATE_LIMIT/CONTEXT_WINDOW_EXCEEDED…，5 次指数退避 + Retry‑After） | ✅ | 设置里可改重试策略 |
 | 写入式密钥、掩码预览 | ✅ | WP 用 PasswordVault 保存；Web 版用 localStorage；密钥永远不进入智能体可读的文件系统 |
@@ -54,7 +54,7 @@
 | 首次运行：预览说明 → 添加 API Key（稍后配置 / 保存并继续） | ✅ | WP8.1 额外引导网关地址与访问码 |
 | 工作区：默认工作区、选择/添加工作区、新建文件夹 | 🔁 | 应用内文件夹 + APPX 中可选择手机/SD 卡上的文件夹（FolderPicker + FutureAccessList） |
 | 会话列表：按工作区分组、排序、筛选已归档、置顶、重命名、分叉、复制 ID、标记已读/未读、归档+撤销、搜索（标题+内容）、“展开其余 n 个会话” | ✅ | 长按弹出菜单（手机交互） |
-| 输入框：`/` 指令菜单（file/goal/plan/feedback/compact/permission/model/export/技能）、`@` 文件引用、图片附件、模型+推理等级、权限胶囊、计划胶囊、发送/停止/排队/插话（长按发送键切换） | ✅ | |
+| 输入框：`/` 指令菜单（file/goal/plan/feedback/compact/permission/model/export/技能）、`@` 文件引用、图片附件、模型和思考强度（都可以在对话里直接改，新对话沿用上次的选择）、权限胶囊、计划胶囊、发送/停止/排队/插话（长按发送键切换） | ✅ | |
 | 排队区（编辑/移除/插话）、任务区、目标区 | ✅ | |
 | 对话渲染：思考、工具卡片（输入/输出详情）、diff、待办、搜索来源、子智能体链接、交付文件、压缩标记、重试提示、错误 + 继续生成、输出上限提示、复制/点赞/点踩/分支/本轮用量 | ✅ | 工作步骤展示 简洁/标准/详细/完全展开 |
 | 审批卡片、提问卡片（单选/多选/自定义/跳过）、计划审阅卡片（同意/要求修改/查看全文） | ✅ | |
@@ -74,6 +74,7 @@
 | 设备自检（设置 → 关于 → 设备自检） | 在手机上逐项检查存储、凭据库、图片处理、代码沙箱（与 `npm run test:ie11` 相同的 35 种写法）、网络、DeepSeek 接口（列表、余额、流式、思考、工具调用、中途停止）、智能体全流程（工具链、提问、计划模式、提权审批、联网搜索/抓取、子智能体、workflow、压缩、定时任务、MCP、网关转发）和各页面渲染；自检用的会话与文件夹结束后自动删除 |
 | 用手机操作电脑（首页 → 更多 → 电脑上的 dsh） | 网关加 `--dsh` 后运行电脑上的 `dsh --profile acp`，手机通过 ACP 协议驱动它：新建/继续会话、选择电脑上的文件夹、看到思考、回复和工具调用、在手机上批准或拒绝、停止、切换模型。上表中因手机没有而 ⛔ 的能力（bash、终端、浏览器、computer use 等）都可以由电脑上的 dsh 完成 |
 | 手机体验 | 键盘（InputPane）弹出时界面让出位置，发送后保持键盘；技术类输入框关闭自动纠错并用合适的键盘；中文输入法组字时不误触 `/`、`@` 菜单；状态栏进度、开始屏幕磁贴与角标、需要确认时振动、点通知打开对应会话；Windows 10 Mobile 上申请后台运行（ExtendedExecution），切到别的应用或锁屏后任务继续；Metro 风格的按压与页面动画 |
+| 语音输入（仅 Windows 10 Mobile 的 ARM 包） | 识别在手机上完成（`voice/`：sherpa-ncnn 流式中英双语模型），不联网、不保存声音。输入框里的麦克风按钮：点一下说话，说完自动结束，或按住说完再松手，识别的字直接进输入框。设置 → 通用设置 → 语音里可以打开唤醒词“大肥鱼”：应用留在后台时一直听，在任何应用里说“大肥鱼，……”，屏幕顶部的通知横幅实时显示识别的字，1.8 秒内没有取消就交给 DSH。每个语音任务都新开一个对话并自动打开；说话时如果在用别的应用，系统不允许 DSH 自己跳到前台，点一下横幅就进入这个对话。语音任务在首页单独一个“语音任务”分区，点分区标题可以把已结束的一次归档。识别带一份词表（`voice/words.txt`，2026 年的新词、流行语、影视、AI 和编程名词），会优先往这些词上靠；改了词表重新打包即可。安静时不做识别 |
 | `scripts/device-test.mjs` | 通过 Windows 设备门户在 Wi‑Fi 下安装 APPX、下发自检请求并启动应用，结果实时回传到网关（`--selftest`），保存在 `dist/selftest/` |
 | `scripts/wdp.mjs` | 无依赖的设备门户命令行：安装、启动、停止、卸载，读写应用数据 |
 | 局域网网关 `gateway/server.mjs` | WP8.1 的 HTTPS 转发与密钥注入、托管 Web 版、收集客户端错误与自检报告、MCP 测试服务器 |

@@ -6,6 +6,7 @@ import { Icon } from '../icons.jsx'
 import { t } from '../i18n.js'
 import { ui, navigate, replace, menu, confirm, toast } from '../store.js'
 import { Page, Section, ListItem, Empty, Button, Spinner, Holdable, relTime, copyText } from '../components.jsx'
+import { MicButton, dropDictation } from '../voice.jsx'
 import { Markdown, Frozen } from '../markdown.jsx'
 import { messageMenu, blockTextAt } from '../copy.jsx'
 import { toolSummary, hasPending } from '../../core/remote-dsh.js'
@@ -190,6 +191,7 @@ export function RemoteChatPage({ params }) {
     const v = text.trim()
     if (!v || s.running) return
     const hadFocus = document.activeElement === inputRef.current
+    dropDictation()
     setText('')
     stick.current = true
     try { await remote.prompt(s.id, v) } catch (e) { toast(e.message, { kind: 'error' }) }
@@ -211,13 +213,16 @@ export function RemoteChatPage({ params }) {
       appBar={pending ? <div className="interaction-pane" key={pending.requestId}><Permission s={s} it={pending} /></div> : (
         <div className="composer-wrap">
           <div className="composer">
-            <textarea ref={inputRef} className="composer-input" rows={1} value={text} onInput={e => setText(e.target.value)} placeholder={t('dshPlaceholder')} />
-            <div className="composer-bar">
-              <span className="muted small">{stateLine(remote)}</span>
-              <span className="flex1" />
+            <div className="composer-row">
+              <textarea ref={inputRef} className="composer-input" rows={1} value={text} onInput={(e) => { dropDictation(); setText(e.target.value) }} placeholder={t('dshPlaceholder')} />
+              <span className="composer-frame" />
+              <MicButton value={text} onChange={setText} />
               {s.running
                 ? <button className="send-btn stop" onClick={() => remote.cancel(s.id).catch(e => toast(e.message, { kind: 'error' }))} aria-label={t('stop')}><Icon name="stop" size={18} /></button>
                 : <button className={'send-btn' + (text.trim() ? '' : ' disabled')} onMouseDown={e => { if (document.activeElement === inputRef.current) e.preventDefault() }} onClick={send} aria-label={t('send')}><Icon name="send" size={18} /></button>}
+            </div>
+            <div className="composer-bar">
+              <span className="muted small">{stateLine(remote)}</span>
             </div>
           </div>
         </div>

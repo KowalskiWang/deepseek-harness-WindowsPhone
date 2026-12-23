@@ -4,6 +4,7 @@ import { Icon } from '../icons.jsx'
 import { t, setLanguage } from '../i18n.js'
 import { ui, navigate, menu, confirm, toast, closeOverlay, useRuntime, useForce, back } from '../store.js'
 import { Page, Pivot, Section, Field, Toggle, Select, Button, ListItem, Spinner, registerOverlay, RAW } from '../components.jsx'
+import { VoiceSettings } from '../voice.jsx'
 import { THIRD_PARTY_CATALOG, DEEPSEEK_MODELS, DEEPSEEK_BASE_URL, PROTOCOLS } from '../../core/llm/index.js'
 import { PRESETS } from '../../core/prompt.js'
 import { effortLabel, PERM_LABEL, pickModel } from '../composer.jsx'
@@ -115,6 +116,7 @@ function GeneralTab() {
         {ui.platform.keepRunning ? <Toggle label={t('keepAlive')} hint={t('keepAliveHint')} value={!!g.keepAlive} onChange={v => set({ keepAlive: v })} /> : null}
         <BackgroundState />
       </Section>
+      <VoiceSettings />
       <GatewaySection />
       <Section title={t('version')}><div className="muted">DSH Mobile {typeof __DSH_VERSION__ !== 'undefined' ? __DSH_VERSION__ : ''} ({typeof __DSH_BUILD__ !== 'undefined' ? __DSH_BUILD__ : 'dev'}) · {ui.platform.hint}</div></Section>
     </div>

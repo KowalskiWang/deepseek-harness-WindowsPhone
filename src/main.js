@@ -8,6 +8,7 @@ import { readSelfTestRequest, startSelfTest } from './selftest/runner.js'
 import { runMediaSmoke } from './selftest/media-smoke.js'
 import { installPhoneIntegration, launchTarget } from './ui/phone.js'
 import { installLifecycle } from './ui/lifecycle.js'
+import { installVoice, voiceLaunch } from './ui/voice.jsx'
 import { App, applyTheme, onboarding } from './ui/app.jsx'
 import { setLanguage } from './ui/i18n.js'
 
@@ -97,6 +98,7 @@ try {
 } catch (e) { /* not the app */ }
 
 function openLaunch(args) {
+  if (ui.rt && voiceLaunch(args)) return
   const to = ui.rt && launchTarget(ui.rt, args)
   if (!to) return
   const top = ui.stack[ui.stack.length - 1]
@@ -181,6 +183,7 @@ async function boot() {
     window.addEventListener('resize', fit)
   }
   installPhoneIntegration(rt, platform)
+  installVoice(rt, platform)
   if (platform.onLaunch) platform.onLaunch(openLaunch)
   rt.on('settings', () => applyTheme())
   rt.llm.ensureListing().catch(() => {})

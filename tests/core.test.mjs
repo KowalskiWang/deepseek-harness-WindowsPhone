@@ -684,3 +684,33 @@ test('download_file reports OS video duration, leaving missing metadata explicit
   assert.equal(unknown.isError, undefined)
   assert.match(unknown.content[0].text, /duration unverified/)
 })
+
+test('every spoken task gets a session of its own and leaves the blank one alone', async (t) => {
+  const rt = new Runtime(memoryPlatform(memoryVfs(), modelHttp(() => ({ full: textStream(['ok']) }))))
+  await rt.init()
+  t.after(() => rt.schedule.stop())
+  const blank = await rt.newSession({})
+  const a = await rt.newSession({ voice: true })
+  const b = await rt.newSession({ voice: true })
+  assert.equal(new Set([blank, a, b].map(x => x.session.id)).size, 3)
+  assert.deepEqual([blank, a, b].map(x => !!x.session.meta.voice), [false, true, true])
+  assert.equal((await rt.newSession({})).session.id, blank.session.id)
+})
+
+test('the thinking effort chosen in a conversation is what the model is asked for', async (t) => {
+  const http = modelHttp(() => ({ full: textStream(['ok']) }))
+  const rt = new Runtime(memoryPlatform(memoryVfs(), http))
+  await rt.init()
+  t.after(() => rt.schedule.stop())
+  const a = await rt.newSession({ title: 'x' })
+  const asked = async (effort) => {
+    a.setSelection({ provider: 'deepseek', model: 'deepseek-flash', effort })
+    const n = http.calls.length
+    a.prompt(human('go'), 'queue')
+    await until(() => http.calls.length > n && !a.running)
+    const b = JSON.parse(http.calls[n].body)
+    return [b.thinking.type, b.output_config && b.output_config.effort]
+  }
+  assert.deepEqual(await asked('max'), ['enabled', 'max'])
+  assert.deepEqual(await asked('off'), ['disabled', undefined])
+})
