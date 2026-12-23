@@ -91,6 +91,22 @@ export function createTimeline() {
 
 export function buildTimeline(events) { return createTimeline().update(events) }
 
+/**
+ * Items of a desktop dsh session with neighbouring thoughts, tool calls and answered
+ * permissions put together as { kind: 'steps', at, items }; a step on its own stays as it is.
+ */
+export function foldSteps(items) {
+  const out = []
+  let steps = null
+  items.forEach((it, at) => {
+    if (it.kind === 'permission' && !it.decided) return // shown below the conversation
+    if (it.kind !== 'thought' && it.kind !== 'tool' && it.kind !== 'permission') { steps = null; out.push({ kind: 'item', at, item: it }); return }
+    if (!steps) { steps = { kind: 'steps', at, items: [] }; out.push(steps) }
+    steps.items.push(it)
+  })
+  return out.map(x => (x.kind === 'steps' && x.items.length === 1 ? { kind: 'item', at: x.at, item: x.items[0] } : x))
+}
+
 /** The timeline of a session, kept with the session. */
 export function timelineOf(session) {
   if (!session.timeline) session.timeline = createTimeline()

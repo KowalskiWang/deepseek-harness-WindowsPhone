@@ -229,12 +229,14 @@ function TurnView({ turn, live, isLast, agentStatus, handlers, settings, follow 
   const tail = turn.parts.slice(lastTool + 1)
   const finalTexts = tail.filter(p => p.kind === 'text')
   const tailThinking = tail.filter(p => p.kind === 'thinking')
-  const workItems = work.concat(running ? tailThinking : tailThinking)
-  const collapsedDefault = !running && (level === 'compact' || level === 'standard' || level === 'detailed')
-  const isOpen = expanded === null ? (level === 'verbose' || running || (!collapsedDefault)) : expanded
+  const workItems = work.concat(tailThinking)
+  // folded each time the conversation is opened, also while the turn is running
+  const isOpen = expanded === null ? level === 'verbose' : expanded
   const duration = turn.durationMs || (turn.endedAt ? turn.endedAt - turn.startedAt : Date.now() - turn.startedAt)
   const finalText = finalTexts.map(p => p.text).join('\n\n')
   const showWork = workItems.length > 0
+  const folded = showWork && !isOpen
+  const current = running && folded ? work.filter(p => p.kind === 'tool' && !p.result).map(p => toolTitle(p.call, null)).pop() : null
   const [earlier, setEarlier] = useState(0) // steps shown beyond the newest ones
   const firstStep = Math.max(0, workItems.length - STEPS_SHOWN - earlier)
   const retry = running && turn.retries.length && !(live && live.blocks.length) ? turn.retries[turn.retries.length - 1] : null
@@ -247,6 +249,7 @@ function TurnView({ turn, live, isLast, agentStatus, handlers, settings, follow 
           <div className="work-head" onClick={() => setExpanded(!isOpen)}>
             <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={14} />
             <span>{running ? <span>{t('deepDiving')} <Elapsed since={turn.startedAt} /></span> : t(['aborted', 'interrupted', 'error'].indexOf(turn.status) >= 0 ? 'ranFor' : 'completedIn', { d: formatClock(duration) })}{turn.toolCount ? ' · ' + t('toolCalls', { n: turn.toolCount }) : ''}</span>
+            {current ? <span className="work-now">{current.verb} {current.target}</span> : null}
           </div>
           {isOpen ? (
             <div className="work-body">
@@ -264,7 +267,8 @@ function TurnView({ turn, live, isLast, agentStatus, handlers, settings, follow 
           ) : null}
         </div>
       ) : null}
-      {running && live ? <LiveBlocks live={live} handlers={handlers} follow={follow} /> : null}
+      {running && folded ? work.filter(p => p.kind === 'steer').map(p => <InputBubble key={'s' + p.entry.seq} entry={p.entry} handlers={handlers} />) : null}
+      {running && live ? <LiveBlocks live={live} handlers={handlers} follow={follow} quiet={folded} /> : null}
       {finalText ? (
         <div className="answer">
           <Answer text={finalText} handlers={handlers} />
@@ -275,7 +279,7 @@ function TurnView({ turn, live, isLast, agentStatus, handlers, settings, follow 
         <div className="deliverables">{turn.deliverables.map((f, i) => <div key={i} className="deliverable" onClick={() => handlers.openFile(f.path)}><Icon name="file" size={16} /><span>{base(f.path)}</span><span className="muted">{f.description}</span></div>)}</div>
       ) : null}
       {retry ? <div className="retry-row"><Icon name="refresh" size={14} />{retry.code === 'OFFLINE' ? t('offlineWaiting') : t('retrying', { n: retry.attempt, max: retry.max || '∞', s: Math.round(retry.delayMs / 1000) }) + ' · ' + retry.code}</div> : null}
-      {running && !live && agentStatus === 'running' ? <div className="status-line"><span className="whale" />{t('deepDiving')} <Elapsed since={turn.startedAt} /> <Dots /></div> : null}
+      {running && !live && !folded && agentStatus === 'running' ? <div className="status-line"><span className="whale" />{t('deepDiving')} <Elapsed since={turn.startedAt} /> <Dots /></div> : null}
       {turn.status === 'error' ? (
         <div className="error-row">
           <Icon name="warning" size={16} />
@@ -327,8 +331,10 @@ function TurnActions({ turn, text, handlers, settings, isLast }) {
   )
 }
 
-function LiveBlocks({ live, handlers, follow }) {
+/** quiet: the folded steps above already say that the turn is running. */
+function LiveBlocks({ live, handlers, follow, quiet }) {
   const blocks = live.blocks.filter(Boolean)
+  if (!blocks.length && quiet) return null
   if (!blocks.length) return <div className="status-line"><span className="whale" />{t('deepDiving')} <Elapsed since={live.startedAt} /> <Dots /></div>
   return (
     <div className="live">

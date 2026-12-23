@@ -14,7 +14,7 @@ import { globMatcher, resolve, parseGitignore, isIgnored } from '../src/core/pat
 import { parseRrule, nextOccurrence } from '../src/core/rrule.js'
 import { Session, closeOpenTurn, textOfBlocks } from '../src/core/session.js'
 import { Runtime } from '../src/core/runtime.js'
-import { createTimeline, buildTimeline } from '../src/ui/timeline.js'
+import { createTimeline, buildTimeline, foldSteps } from '../src/ui/timeline.js'
 import { createUtf8Stream } from '../src/platform/http-winrt.js'
 import { uiSnapshot, restorablePages } from '../src/ui/ui-state.js'
 import { chooseRange, budget } from '../src/core/compaction.js'
@@ -540,6 +540,17 @@ test('incremental surface and timeline equal a full rebuild', () => {
   s.append('turn/start', { turn: 3 })
   tl.update(s.events)
   assert.equal(turn.rev, rev) // a finished turn is not drawn again because another one started
+})
+
+test('neighbouring steps of a desktop session are folded together', () => {
+  const k = (kind, x) => Object.assign({ kind }, x)
+  const items = [k('user'), k('thought'), k('tool', { toolCallId: 'a' }), k('permission', { decided: 'allow_once' }), k('message'), k('thought'), k('permission', { decided: null }), k('end')]
+  const out = foldSteps(items)
+  assert.deepEqual(out.map(x => [x.kind, x.at, x.items ? x.items.map(i => i.kind).join() : x.item.kind]), [
+    ['item', 0, 'user'], ['steps', 1, 'thought,tool,permission'], ['item', 4, 'message'], ['item', 5, 'thought'], ['item', 7, 'end'],
+  ])
+  // steps that arrive later join the last group, which keeps its place
+  assert.deepEqual(foldSteps(items.slice(0, 6).concat(k('tool'))).map(x => x.kind + x.at), ['item0', 'steps1', 'item4', 'steps5'])
 })
 
 test('streamed markdown pieces parse to the same blocks as the whole text', () => {

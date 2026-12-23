@@ -213,6 +213,7 @@ input[type=range] { width: 100%; }
 .work { margin: 4px 0; border-left: 2px solid var(--border); }
 .work-head { display: -ms-flexbox; display: flex; -ms-flex-align: center; align-items: center; min-height: 34px; font-size: 0.8rem; color: var(--text-3); padding: 4px 8px; cursor: pointer; }
 .work-head .icon { margin-right: 4px; }
+.work-now { -ms-flex: 1 1 0%; flex: 1 1 0%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: 8px; }
 .work-body { padding: 2px 0 2px 8px; }
 .work-text { font-size: 0.9rem; color: var(--text-2); margin: 4px 0; }
 .thinking { font-size: 0.82rem; color: var(--text-3); margin: 4px 0; cursor: pointer; }

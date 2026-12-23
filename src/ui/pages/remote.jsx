@@ -9,6 +9,7 @@ import { Page, Section, ListItem, Empty, Button, Spinner, Holdable, relTime, cop
 import { MicButton, dropDictation } from '../voice.jsx'
 import { Markdown, Frozen } from '../markdown.jsx'
 import { messageMenu, blockTextAt } from '../copy.jsx'
+import { foldSteps } from '../timeline.js'
 import { toolSummary, hasPending } from '../../core/remote-dsh.js'
 import { clip, throttle } from '../../core/util.js'
 
@@ -118,9 +119,28 @@ function Thought({ it }) {
   )
 }
 
+const isRunning = it => it.kind === 'tool' && (it.status === 'in_progress' || it.status === 'pending')
+
+/** Neighbouring steps behind one line; folded each time the conversation is opened. */
+function Steps({ items, draw }) {
+  const [open, setOpen] = useState(() => ui.rt.settings.get().general.workDetails === 'verbose')
+  const tools = items.filter(it => it.kind === 'tool').length
+  const now = open ? null : items.filter(isRunning).pop()
+  return (
+    <div className={'work' + (open ? ' open' : '')}>
+      <div className="work-head" onClick={() => setOpen(!open)}>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
+        <span>{t('workSteps')}{tools ? ' · ' + t('toolCalls', { n: tools }) : ''}</span>
+        {now ? <span className="work-now">{now.title} {clip(String(toolSummary(now)).replace(/\s+/g, ' '), 120)}</span> : null}
+      </div>
+      {open ? <div className="work-body">{items.map(draw)}</div> : null}
+    </div>
+  )
+}
+
 function Tool({ it }) {
   const [open, setOpen] = useState(false)
-  const running = it.status === 'in_progress' || it.status === 'pending'
+  const running = isRunning(it)
   const failed = it.status === 'failed'
   return (
     <div className={'tool-row' + (failed ? ' failed' : '') + (running ? ' running' : '')}>
@@ -205,6 +225,15 @@ export function RemoteChatPage({ params }) {
     const v = await menu(c.id === 'model' ? t('selectModel') : t('reasoningEffort'), flat(c).map(o => ({ label: o.name || o.value, value: o.value, checked: o.value === c.currentValue, hint: o.groupName })))
     if (v && v !== c.currentValue) remote.setConfig(s.id, c.id, v).catch(e => toast(e.message, { kind: 'error' }))
   }
+  const drawItem = (it, i) => {
+    if (it.kind === 'user') return <div key={i} className="bubble-row"><div className="bubble"><Holdable className="bubble-text" onHold={() => messageMenu({ text: it.text, draftId, editable: true })}>{it.text}</Holdable></div></div>
+    if (it.kind === 'thought') return <Thought key={i} it={it} />
+    if (it.kind === 'message') return <Frozen key={i} stamp={it.text} draw={() => <Holdable className="turn" onHold={target => messageMenu({ markdown: it.text, text: it.text, block: blockTextAt(target), draftId })}><Markdown text={it.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /></Holdable>} />
+    if (it.kind === 'tool') return <Tool key={i} it={it} />
+    if (it.kind === 'permission') return <Permission key={i} s={s} it={it} />
+    if (it.kind === 'end') return <End key={i} it={it} />
+    return null
+  }
   const optionLabel = c => clip(flat(c).filter(o => o.value === c.currentValue).map(o => o.name || o.value)[0] || String(c.currentValue), 18)
   const usage = s.usage && s.usage.size ? Math.round(1000 * s.usage.used / s.usage.size) / 10 + '%' : ''
   return (
@@ -229,15 +258,7 @@ export function RemoteChatPage({ params }) {
       )}>
       <div className="transcript">
         {!s.items.length ? <div className="pad muted small">{t('dshFirstPrompt')}</div> : null}
-        {s.items.map((it, i) => {
-          if (it.kind === 'user') return <div key={i} className="bubble-row"><div className="bubble"><Holdable className="bubble-text" onHold={() => messageMenu({ text: it.text, draftId, editable: true })}>{it.text}</Holdable></div></div>
-          if (it.kind === 'thought') return <Thought key={i} it={it} />
-          if (it.kind === 'message') return <Frozen key={i} stamp={it.text} draw={() => <Holdable className="turn" onHold={target => messageMenu({ markdown: it.text, text: it.text, block: blockTextAt(target), draftId })}><Markdown text={it.text} onLink={url => ui.platform.openExternal(url)} onCopy={copyText} /></Holdable>} />
-          if (it.kind === 'tool') return <Tool key={i} it={it} />
-          if (it.kind === 'permission') return it.decided ? <Permission key={i} s={s} it={it} /> : null
-          if (it.kind === 'end') return <End key={i} it={it} />
-          return null
-        })}
+        {foldSteps(s.items).map(x => (x.kind === 'steps' ? <Steps key={'s' + x.at} items={x.items} draw={drawItem} /> : drawItem(x.item, x.at)))}
         {s.running && !hasPending(s) ? <div className="status-line"><span className="whale" />{t('dshWorking')}</div> : null}
       </div>
     </Page>
